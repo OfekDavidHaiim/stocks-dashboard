@@ -4268,7 +4268,7 @@ def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, 
     ocf_g = clamp_g(ocf_g_raw, -10.0, 40.0)
     fcf_g = clamp_g(fcf_g_raw, -10.0, 40.0)
     tg    = clamp_g(terminal_growth, 0.0, 5.0)
-    tg_20 = 4.0  # standard 4% terminal growth for 20-year DCF models (years 11-20)
+    tg_20 = tg   # Unified terminal growth (2.5%) across ALL 20-year DCF & Gordon Terminal models
 
     # --- Shared base data (strictly in fin_curr) ---
     total_revenue = info.get('totalRevenue')
@@ -4375,10 +4375,10 @@ def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, 
     equal_weight = 1.0 / 9.0
 
     # Helper for realistic 20-year 3-stage DCF (Yrs 1-5 Growth -> Yrs 6-10 Linear Fade -> Yrs 11-20 Terminal + Net Cash)
-    def _calc_20y_discounted(base_ps, growth_pct, disc_pct, term_pct=3.5):
+    def _calc_20y_discounted(base_ps, growth_pct, disc_pct, term_pct=2.5):
         g_init = min(max(growth_pct, 2.0), 18.0) / 100.0
         d = max(disc_pct, 6.0) / 100.0
-        gt = min(max(term_pct, 2.0), 4.0) / 100.0
+        gt = min(max(term_pct, 1.5), 4.0) / 100.0
         cf_curr = float(base_ps)
         pv_total = 0.0
         for yr_k in range(1, 21):
@@ -4683,9 +4683,13 @@ def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, 
         'rf_rate': rf_rate,
         'terminal_growth': tg,
         'eps_growth': pe_g,
+        'eps_growth_dcf': ni_g_20,
         'rev_growth': rev_g,
         'fcf_growth': fcf_g,
+        'fcf_growth_dcf': fcf_g_20,
         'ocf_growth': ocf_g,
+        'ocf_growth_dcf': ocf_g_20,
+        'dcf_growth_cap': 18.0,
         'years': years,
         'trade_currency': trade_curr,
         'fin_currency': fin_curr,
@@ -7550,17 +7554,24 @@ if st.session_state.page_selector == "Dashboard":
                             beta_val = val_meta.get('beta', 1.1)
                             coe_val  = val_meta.get('cost_of_equity', wacc_val)
                             eps_g_val = val_meta.get('eps_growth', growth_rate)
+                            eps_g_dcf = val_meta.get('eps_growth_dcf', eps_g_val)
                             rev_g_val = val_meta.get('rev_growth', growth_rate)
                             fcf_g_val = val_meta.get('fcf_growth', growth_rate)
+                            fcf_g_dcf = val_meta.get('fcf_growth_dcf', fcf_g_val)
                             tg_val    = val_meta.get('terminal_growth', 2.5)
+
+                            def _fmt_cap_g(raw_v, eff_v):
+                                if eff_v is not None and raw_v > eff_v + 0.05:
+                                    return f"**{raw_v:.1f}%** *(DCF Capped at {eff_v:.1f}%)*"
+                                return f"**{raw_v:.1f}%**"
 
                             st.info(
                                 f"📐 **Model Assumptions** | "
                                 f"WACC: **{wacc_val:.1f}%** (β={beta_val:.2f}, CoE={coe_val:.1f}%) | "
-                                f"EPS Growth: **{eps_g_val:.1f}%** | "
+                                f"EPS Growth: {_fmt_cap_g(eps_g_val, eps_g_dcf)} | "
                                 f"Rev Growth: **{rev_g_val:.1f}%** | "
-                                f"FCF Growth: **{fcf_g_val:.1f}%** | "
-                                f"Terminal Growth: **{tg_val:.1f}%** | "
+                                f"FCF Growth: {_fmt_cap_g(fcf_g_val, fcf_g_dcf)} | "
+                                f"Terminal Growth (Yrs 11–20 & Perp.): **{tg_val:.1f}%** | "
                                 f"Models: **{len(val_models)}**"
                             )
                             if _val_fin_curr != _val_trade_curr:
