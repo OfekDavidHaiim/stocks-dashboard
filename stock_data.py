@@ -1143,10 +1143,17 @@ def create_technical_gauge(gauge_value, recommendation):
     return fig
 
 
-def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD"):
+def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict = None):
     if df_fin_a is None or df_fin_a.empty:
         st.info("נתוני דוחות פיננסיים שנתיים אינם זמינים עבור מניה זו לצורך חישוב תחזיות." if st.session_state.language == 'he' else "Annual financial statement data is not available for this stock to calculate projections.")
         return
+
+    # Exclude incomplete partial YTD year (< 4 quarters) so projections always start from full fiscal years
+    _p_meta_proj = info.get("_partial_year_meta") if info else None
+    if _p_meta_proj and _p_meta_proj.get("n_quarters", 4) < 4:
+        _p_yr_proj = _p_meta_proj.get("year")
+        if _p_yr_proj in df_fin_a.index:
+            df_fin_a = df_fin_a[df_fin_a.index != _p_yr_proj]
 
     _fc_proj = _norm_currency_code(fin_curr or "USD")
     if _fc_proj != "USD":
@@ -1415,10 +1422,11 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD"):
     st.dataframe(df_table, use_container_width=True, hide_index=True)
 
 
-def render_manual_valuation_calculator(info, df_fin_a, ticker_sym=""):
+def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=None):
     """
     Manual Valuation Calculator — Bull / Base / Bear scenarios.
-    Auto-populates from live ticker data; user can override any field.
+    Auto-populates from live ticker data (using full 12-Month LTM revenue & net income,
+    never partial YTD); user can override any field.
     ticker_sym is included in every widget key so switching stocks
     resets all inputs to the new stock's live values.
     """
@@ -1432,8 +1440,8 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym=""):
     st.markdown("---")
     st.markdown(f"## 🧮 {lbl('Manual Valuation Calculator', 'מחשבון הערכת שווי ידנית')}")
     st.info(lbl(
-        "Enter the company's financial assumptions below. Fields pre-filled from live data — override anything you like.",
-        "הזן נתונים פיננסיים להערכת שווי. השדות ממולאים אוטומטית מהנתונים החיים — ניתן לשנות כל ערך."
+        "Enter the company's financial assumptions below. Fields pre-filled from live LTM (Last 12 Months) data — override anything you like.",
+        "הזן נתונים פיננסיים להערכת שווי. השדות ממולאים אוטומטית מנתוני 12 החודשים האחרונים (LTM) — ניתן לשנות כל ערך."
     ))
 
     sym_cur = cs()
@@ -1449,52 +1457,105 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym=""):
     if not fx_fin_to_trade or fx_fin_to_trade <= 0:
         fx_fin_to_trade = info.get("_fx_fin_to_trade") or 1.0
 
-    # Derive base revenue from financial statements and convert from fin_curr to trade_curr
+    # Prepare full-years-only annual DataFrame (excluding any incomplete YTD year < 4 quarters)
+    _p_meta_mv = info.get("_partial_year_meta") if info else None
+    _p_yr_mv = _p_meta_mv.get("year") if (_p_meta_mv and _p_meta_mv.get("n_quarters", 4) < 4) else None
+    df_fin_full_a = (
+        df_fin_a[df_fin_a.index != _p_yr_mv]
+        if (df_fin_a is not None and not df_fin_a.empty and _p_yr_mv in df_fin_a.index)
+        else df_fin_a
+    )
+
+    # Derive full 12-Month (LTM) Base Revenue & Net Income:
+    # Priority 1: Sum of last 4 reported quarters from df_fin_q (true LTM)
+    # Priority 2: Yahoo Finance live TTM (info['totalRevenue'] / info['netIncomeToCommon'])
+    # Priority 3: Latest COMPLETE annual fiscal year from df_fin_full_a (never partial YTD!)
     base_rev = 0.0
-    if df_fin_a is not None and not df_fin_a.empty:
-        rev_col_f = 'Total Revenue' if 'Total Revenue' in df_fin_a.columns else (
-            'Operating Revenue' if 'Operating Revenue' in df_fin_a.columns else None)
+    net_income = 0.0
+    ltm_source_note = ""
+
+    if df_fin_q is not None and not df_fin_q.empty:
+        rev_col_q = 'Total Revenue' if 'Total Revenue' in df_fin_q.columns else (
+            'Operating Revenue' if 'Operating Revenue' in df_fin_q.columns else None)
+        if rev_col_q:
+            q_rev_s = pd.to_numeric(df_fin_q[rev_col_q], errors='coerce').dropna()
+            if len(q_rev_s) >= 4:
+                last_4_rev = q_rev_s.tail(4)
+                base_rev = float(last_4_rev.sum())
+                ltm_source_note = f"LTM ({last_4_rev.index[0]}–{last_4_rev.index[-1]})"
+        if 'Net Income' in df_fin_q.columns:
+            q_ni_s = pd.to_numeric(df_fin_q['Net Income'], errors='coerce').dropna()
+            if len(q_ni_s) >= 4:
+                net_income = float(q_ni_s.tail(4).sum())
+
+    if base_rev <= 0:
+        info_rev = info.get('totalRevenue')
+        if info_rev and not pd.isna(info_rev) and float(info_rev) > 0:
+            base_rev = float(info_rev)
+            ltm_source_note = "TTM (Yahoo Finance)"
+
+    if base_rev <= 0 and df_fin_full_a is not None and not df_fin_full_a.empty:
+        rev_col_f = 'Total Revenue' if 'Total Revenue' in df_fin_full_a.columns else (
+            'Operating Revenue' if 'Operating Revenue' in df_fin_full_a.columns else None)
         if rev_col_f:
-            vals = df_fin_a[rev_col_f].dropna()
+            vals = pd.to_numeric(df_fin_full_a[rev_col_f], errors='coerce').dropna()
             if not vals.empty:
                 base_rev = float(vals.iloc[-1])
-    if base_rev == 0:
-        base_rev = info.get('totalRevenue') or 0.0
+                ltm_source_note = f"FY {vals.index[-1]}"
 
     base_rev_b = (base_rev * fx_fin_to_trade) / 1e9  # convert to billions in trading currency for display
 
-    # Derive base margin
-    net_income = 0.0
-    if df_fin_a is not None and not df_fin_a.empty and 'Net Income' in df_fin_a.columns:
-        ni_vals = df_fin_a['Net Income'].dropna()
-        if not ni_vals.empty:
-            net_income = float(ni_vals.iloc[-1])
+    # Fallback Net Income if quarterly LTM wasn't available
     if net_income == 0:
-        net_income = info.get('netIncomeToCommon') or 0.0
+        info_ni = info.get('netIncomeToCommon')
+        if info_ni and not pd.isna(info_ni) and float(info_ni) != 0:
+            net_income = float(info_ni)
+        elif df_fin_full_a is not None and not df_fin_full_a.empty and 'Net Income' in df_fin_full_a.columns:
+            ni_vals = pd.to_numeric(df_fin_full_a['Net Income'], errors='coerce').dropna()
+            if not ni_vals.empty:
+                net_income = float(ni_vals.iloc[-1])
+
     base_margin = (net_income / base_rev * 100) if base_rev > 0 else (info.get('profitMargins', 0.15) * 100)
     base_margin = max(min(base_margin, 60.0), -30.0)
 
-    # Auto-derive revenue growth
-    auto_rev_growth = 15.0
-    earn_g = info.get('earningsGrowth')
-    rev_g  = info.get('revenueGrowth')
-    if rev_g and not pd.isna(rev_g):
-        auto_rev_growth = round(rev_g * 100, 1)
-    elif earn_g and not pd.isna(earn_g):
-        auto_rev_growth = round(earn_g * 100, 1)
-    auto_rev_growth = max(min(auto_rev_growth, 100.0), -30.0)
+    # Auto-derive realistic recent revenue growth (prefer LTM YoY -> recent 3Y CAGR -> Yahoo revenueGrowth)
+    auto_rev_growth = None
+    if df_fin_q is not None and not df_fin_q.empty:
+        rev_col_q = 'Total Revenue' if 'Total Revenue' in df_fin_q.columns else (
+            'Operating Revenue' if 'Operating Revenue' in df_fin_q.columns else None)
+        if rev_col_q:
+            q_rev_s = pd.to_numeric(df_fin_q[rev_col_q], errors='coerce').dropna()
+            if len(q_rev_s) >= 8:
+                ltm_now = float(q_rev_s.tail(4).sum())
+                ltm_prev = float(q_rev_s.iloc[-8:-4].sum())
+                if ltm_prev > 0:
+                    auto_rev_growth = round(((ltm_now - ltm_prev) / ltm_prev) * 100.0, 1)
+    if auto_rev_growth is None:
+        rev_g = info.get('revenueGrowth')
+        earn_g = info.get('earningsGrowth')
+        if rev_g and not pd.isna(rev_g):
+            auto_rev_growth = round(float(rev_g) * 100.0, 1)
+        elif earn_g and not pd.isna(earn_g):
+            auto_rev_growth = round(float(earn_g) * 100.0, 1)
+        else:
+            auto_rev_growth = 10.0
+    auto_rev_growth = max(min(auto_rev_growth, 60.0), -30.0)
 
     mc_b = market_cap / 1e9 if market_cap else 0.0
 
     # ─── Input Section ────────────────────────────────────────────────────────
     st.markdown(f"### {lbl('📥 Inputs', '📥 קלטים')}")
+    if ltm_source_note:
+        st.caption(
+            f"ℹ️ {'בסיס ההכנסות והרווח מבוסס על 12 חודשים מלאים' if is_he else 'Base Revenue & Margin derived from full 12-month'}: **{ltm_source_note}**"
+        )
 
     ci1, ci2 = st.columns(2)
     with ci1:
         inp_base_rev = st.number_input(
-            lbl("Base Revenue ($ Billion)", "הכנסות בסיס (מיליארד $)"),
+            lbl("Base Revenue — LTM ($ Billion)", "הכנסות בסיס — 12 חודשים אחרונים (מיליארד $)"),
             min_value=0.0, value=round(base_rev_b, 2), step=0.5, format="%.2f",
-            key=f"mval_base_rev_{_k}"
+            key=f"mval_base_rev_ltm_{_k}"
         )
         inp_rev_growth = st.number_input(
             lbl("Revenue Growth Rate (%)", "קצב צמיחת הכנסות (%)"),
@@ -3404,6 +3465,154 @@ def _append_partial_year_from_quarters(df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_
         return df_fin_a, df_bs_a, df_cf_a, None
 
 
+def _build_year_end_forecast_dfs(df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, partial_meta: dict):
+    """
+    Forecast the remaining unreported quarters to the end of the current partial year
+    (e.g., if 2026 Q1-Q3 are reported, seasonally forecasts 2026 Q4 using the YTD YoY growth rate
+    applied to 2025 Q4; or Q3+Q4 if only Q1-Q2 are reported).
+    Produces BOTH:
+      - Quarterly DataFrames with the missing quarters appended (clean 'YYYYQ#' keys)
+      - Annual DataFrames with the partial year updated to the projected full 4-quarter sum
+    Returns (df_fin_a_f, df_bs_a_f, df_cf_a_f, df_fin_q_f, df_bs_q_f, df_cf_q_f, est_qs, est_rev_yoy_pct).
+    """
+    if not partial_meta or partial_meta.get("n_quarters", 4) >= 4:
+        return df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, [], None
+
+    yr = int(partial_meta["year"])
+    reported_qs = sorted(partial_meta.get("quarters", []))
+    all_yr_qs = [f"{yr}Q1", f"{yr}Q2", f"{yr}Q3", f"{yr}Q4"]
+    missing_qs = [q for q in all_yr_qs if q not in reported_qs]
+    if not missing_qs:
+        return df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, [], None
+
+    def _forecast_flow_q(df_q, is_income=True):
+        if df_q is None or df_q.empty:
+            return df_q, {}
+        df_q_out = df_q.copy()
+        rep_present = [q for q in reported_qs if q in df_q_out.index]
+        if not rep_present:
+            return df_q_out, {}
+
+        prev_rep_present = [f"{yr - 1}{q[4:]}" for q in rep_present]
+        new_q_rows = {mq: {} for mq in missing_qs}
+
+        for col in df_q_out.columns:
+            curr_s = pd.to_numeric(df_q_out.loc[rep_present, col], errors="coerce").dropna()
+            if curr_s.empty:
+                continue
+
+            # Share count is point-in-time -> carry forward latest quarter
+            if "Share" in str(col):
+                last_sh = float(curr_s.iloc[-1])
+                for mq in missing_qs:
+                    new_q_rows[mq][col] = last_sh
+                continue
+
+            # Compute YTD YoY growth rate (matching quarters of yr vs yr-1)
+            prev_valid = [pq for pq in prev_rep_present if pq in df_q_out.index]
+            ytd_g = None
+            if len(prev_valid) == len(rep_present):
+                prev_s = pd.to_numeric(df_q_out.loc[prev_valid, col], errors="coerce").dropna()
+                if len(prev_s) == len(curr_s) and abs(float(prev_s.sum())) > 1e-9:
+                    raw_g = (float(curr_s.sum()) - float(prev_s.sum())) / abs(float(prev_s.sum()))
+                    ytd_g = max(-0.35, min(0.65, raw_g))
+
+            avg_curr = float(curr_s.mean())
+            for mq in missing_qs:
+                prev_mq = f"{yr - 1}{mq[4:]}"
+                est_v = None
+                if prev_mq in df_q_out.index and ytd_g is not None:
+                    pv = pd.to_numeric(df_q_out.loc[prev_mq, col], errors="coerce")
+                    if pd.notna(pv) and np.isfinite(float(pv)):
+                        est_v = float(pv) * (1.0 + ytd_g)
+                if est_v is None:
+                    est_v = avg_curr
+                new_q_rows[mq][col] = est_v
+
+        # Recompute core accounting identities cleanly for each forecasted quarter
+        for mq, r_dict in new_q_rows.items():
+            if is_income:
+                if "Total Revenue" in r_dict and "Cost Of Revenue" in r_dict:
+                    r_dict["Gross Profit"] = r_dict["Total Revenue"] - abs(r_dict["Cost Of Revenue"])
+                elif "Total Revenue" in r_dict and "Gross Profit" in r_dict:
+                    r_dict["Cost Of Revenue"] = r_dict["Total Revenue"] - r_dict["Gross Profit"]
+            else:
+                if "Operating Cash Flow" in r_dict and "Capital Expenditure" in r_dict:
+                    r_dict["Free Cash Flow"] = r_dict["Operating Cash Flow"] - abs(r_dict["Capital Expenditure"])
+
+            for k, v in r_dict.items():
+                df_q_out.loc[mq, k] = v
+
+        df_q_out = df_q_out.sort_index()
+
+        # Build projected full-year row by summing all 4 quarters of `yr`
+        full_yr_qs = [q for q in all_yr_qs if q in df_q_out.index]
+        ann_row = {}
+        for col in df_q_out.columns:
+            s_full = pd.to_numeric(df_q_out.loc[full_yr_qs, col], errors="coerce").dropna()
+            if s_full.empty:
+                continue
+            if "Share" in str(col):
+                ann_row[col] = float(s_full.iloc[-1])
+            else:
+                ann_row[col] = float(s_full.sum())
+        return df_q_out, ann_row
+
+    def _forecast_bs_q(df_q):
+        if df_q is None or df_q.empty:
+            return df_q, {}
+        df_q_out = df_q.copy()
+        rep_present = [q for q in reported_qs if q in df_q_out.index]
+        if not rep_present:
+            return df_q_out, {}
+        latest_row = {}
+        for col in df_q_out.columns:
+            s = pd.to_numeric(df_q_out.loc[rep_present, col], errors="coerce").dropna()
+            if not s.empty:
+                latest_row[col] = float(s.iloc[-1])
+        for mq in missing_qs:
+            for k, v in latest_row.items():
+                df_q_out.loc[mq, k] = v
+        df_q_out = df_q_out.sort_index()
+        return df_q_out, latest_row
+
+    df_fin_q_f, fin_ann_row = _forecast_flow_q(df_fin_q, is_income=True)
+    df_cf_q_f, cf_ann_row = _forecast_flow_q(df_cf_q, is_income=False)
+    df_bs_q_f, bs_ann_row = _forecast_bs_q(df_bs_q)
+
+    df_fin_a_f = df_fin_a.copy() if (df_fin_a is not None and not df_fin_a.empty) else pd.DataFrame()
+    if fin_ann_row:
+        for k, v in fin_ann_row.items():
+            df_fin_a_f.loc[yr, k] = v
+        df_fin_a_f = df_fin_a_f.sort_index()
+
+    df_cf_a_f = df_cf_a.copy() if (df_cf_a is not None and not df_cf_a.empty) else pd.DataFrame()
+    if cf_ann_row:
+        for k, v in cf_ann_row.items():
+            df_cf_a_f.loc[yr, k] = v
+        df_cf_a_f = df_cf_a_f.sort_index()
+
+    df_bs_a_f = df_bs_a.copy() if (df_bs_a is not None and not df_bs_a.empty) else pd.DataFrame()
+    if bs_ann_row:
+        for k, v in bs_ann_row.items():
+            df_bs_a_f.loc[yr, k] = v
+        df_bs_a_f = df_bs_a_f.sort_index()
+
+    # Estimate projected full-year Revenue YoY % for the banner summary
+    est_rev_yoy = None
+    try:
+        r_col = "Total Revenue" if "Total Revenue" in df_fin_a_f.columns else ("Operating Revenue" if "Operating Revenue" in df_fin_a_f.columns else None)
+        if r_col and yr in df_fin_a_f.index and (yr - 1) in df_fin_a_f.index:
+            r_now = float(df_fin_a_f.loc[yr, r_col])
+            r_prev = float(df_fin_a_f.loc[yr - 1, r_col])
+            if r_prev > 0:
+                est_rev_yoy = ((r_now - r_prev) / r_prev) * 100.0
+    except Exception:
+        pass
+
+    return df_fin_a_f, df_bs_a_f, df_cf_a_f, df_fin_q_f, df_bs_q_f, df_cf_q_f, missing_qs, est_rev_yoy
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_financial_data(ticker_symbol: str, _cache_v: int = 11):
 
@@ -3853,97 +4062,134 @@ def _compute_wacc(info, risk_free_rate=4.5, market_premium=5.5, fallback_discoun
 
 def _derive_growth_rates(info, df_fin, base_growth, df_cf=None):
     """
-    Derive separate growth rates for EPS (without NRI), Revenue, OCF, and FCF from available data.
-    Returns dict: {eps_g, rev_g, ocf_g, fcf_g} each as a percentage (e.g. 12.5 for 12.5%).
+    Derive realistic, recent-years-anchored growth rates for Revenue, EPS (without NRI), OCF, and FCF.
+    Uses ONLY the most recent 3–4 full fiscal years (Recent 3Y CAGR + Median YoY + Latest YoY)
+    instead of 10-year historical averages that overstate growth for maturing companies.
+    Returns dict: {eps_g, rev_g, ocf_g, fcf_g} each as a percentage (e.g. 11.2 for 11.2%).
     """
-    def clamp(v, lo=-20.0, hi=50.0):
+    def clamp(v, lo=-15.0, hi=30.0):
         return min(max(v, lo), hi)
 
-    shares_fallback = info.get('sharesOutstanding', 1) or 1
     sh_series = None
     if df_fin is not None and not df_fin.empty:
         sh_col = 'Diluted Average Shares' if 'Diluted Average Shares' in df_fin.columns else (
             'Basic Average Shares' if 'Basic Average Shares' in df_fin.columns else None)
         if sh_col:
-            sh_series = df_fin[sh_col].dropna()
+            sh_series = pd.to_numeric(df_fin[sh_col], errors='coerce').dropna()
             sh_series = sh_series[sh_series > 0]
 
-    def _per_share_cagr(series_raw):
+    def _recent_growth(series_raw, per_share=False, lookback=3):
+        """
+        Compute robust recent growth (%) over the last `lookback` annual transitions (last 4 years):
+          55% Recent 3Y CAGR + 25% Median Annual YoY + 20% Latest 1Y YoY
+        """
         if series_raw is None or series_raw.empty:
             return None
-        s = series_raw.dropna()
-        if sh_series is not None and not sh_series.empty:
+        s = pd.to_numeric(series_raw, errors='coerce').dropna().sort_index()
+        if per_share and sh_series is not None and not sh_series.empty:
             common_idx = s.index.intersection(sh_series.index)
             if len(common_idx) >= 2:
                 s = s.loc[common_idx] / sh_series.loc[common_idx]
         s = s[s > 0]
-        if len(s) >= 2 and s.iloc[0] > 0:
-            n = len(s) - 1
-            return ((s.iloc[-1] / s.iloc[0]) ** (1.0 / n) - 1.0) * 100.0
-        return None
+        if len(s) < 2:
+            return None
 
-    # --- EPS growth (prefer Normalized Income / EPS Without NRI) ---
-    eps_g = base_growth
-    hist_eps_cagr = None
-    if df_fin is not None and not df_fin.empty:
-        ni_col = 'Normalized Income' if 'Normalized Income' in df_fin.columns else (
-            'Net Income' if 'Net Income' in df_fin.columns else None)
-        if ni_col:
-            hist_eps_cagr = _per_share_cagr(df_fin[ni_col])
-        if hist_eps_cagr is None:
-            eps_col = 'Diluted EPS' if 'Diluted EPS' in df_fin.columns else (
-                'Basic EPS' if 'Basic EPS' in df_fin.columns else None)
-            if eps_col:
-                hist_eps_cagr = _per_share_cagr(df_fin[eps_col])
+        # Anchor strictly on recent years (e.g., last 4 fiscal years = 3 annual transitions)
+        s_rec = s.tail(lookback + 1)
+        n = len(s_rec) - 1
+        cagr_rec = ((float(s_rec.iloc[-1]) / float(s_rec.iloc[0])) ** (1.0 / n) - 1.0) * 100.0
 
-    earn_growth = info.get('earningsGrowth')
-    if hist_eps_cagr is not None and earn_growth is not None and not pd.isna(earn_growth) and earn_growth > -0.5:
-        eps_g = clamp(0.6 * hist_eps_cagr + 0.4 * (earn_growth * 100.0))
-    elif hist_eps_cagr is not None:
-        eps_g = clamp(hist_eps_cagr)
-    elif earn_growth is not None and not pd.isna(earn_growth) and earn_growth > -0.5:
-        eps_g = clamp(earn_growth * 100.0)
+        yoy_vals = (s_rec.pct_change().dropna() * 100.0).clip(-40.0, 60.0)
+        if yoy_vals.empty:
+            return clamp(cagr_rec, -25.0, 45.0)
+        med_yoy = float(yoy_vals.median())
+        last_yoy = float(yoy_vals.iloc[-1])
+        blended = 0.55 * cagr_rec + 0.25 * med_yoy + 0.20 * last_yoy
+        return clamp(blended, -25.0, 45.0)
 
-    # --- Revenue growth ---
-    rev_g = base_growth
-    hist_rev_cagr = None
+    # --- 1. Organic Revenue Growth (recent 3Y Total Revenue — NOT buyback-inflated) ---
+    rev_g = clamp(base_growth, -10.0, 25.0)
+    hist_rev_g = None
     if df_fin is not None and not df_fin.empty:
         rev_col = 'Total Revenue' if 'Total Revenue' in df_fin.columns else (
             'Operating Revenue' if 'Operating Revenue' in df_fin.columns else None)
         if rev_col:
-            hist_rev_cagr = _per_share_cagr(df_fin[rev_col])
+            hist_rev_g = _recent_growth(df_fin[rev_col], per_share=False, lookback=3)
 
-    rev_growth = info.get('revenueGrowth')
-    if hist_rev_cagr is not None and rev_growth is not None and not pd.isna(rev_growth) and rev_growth > -0.5:
-        rev_g = clamp(0.6 * hist_rev_cagr + 0.4 * (rev_growth * 100.0))
-    elif hist_rev_cagr is not None:
-        rev_g = clamp(hist_rev_cagr)
-    elif rev_growth is not None and not pd.isna(rev_growth) and rev_growth > -0.5:
-        rev_g = clamp(rev_growth * 100.0)
+    live_rev_g = info.get('revenueGrowth')
+    live_rev_ok = (live_rev_g is not None and not pd.isna(live_rev_g) and -0.40 < float(live_rev_g) < 0.80)
+    if hist_rev_g is not None and live_rev_ok:
+        rev_g = clamp(0.70 * hist_rev_g + 0.30 * (float(live_rev_g) * 100.0), -12.0, 28.0)
+    elif hist_rev_g is not None:
+        rev_g = clamp(hist_rev_g, -12.0, 28.0)
+    elif live_rev_ok:
+        rev_g = clamp(float(live_rev_g) * 100.0, -12.0, 28.0)
 
-    # --- Operating Cash Flow (OCF) & Free Cash Flow (FCF) growth ---
+    # --- 2. EPS Growth (recent 3Y per-share Normalized Income / Diluted EPS, anchored to rev_g) ---
+    eps_g = rev_g
+    hist_eps_g = None
+    if df_fin is not None and not df_fin.empty:
+        eps_col = 'Diluted EPS' if 'Diluted EPS' in df_fin.columns else (
+            'Basic EPS' if 'Basic EPS' in df_fin.columns else None)
+        if eps_col:
+            hist_eps_g = _recent_growth(df_fin[eps_col], per_share=False, lookback=3)
+        if hist_eps_g is None:
+            ni_col = 'Normalized Income' if 'Normalized Income' in df_fin.columns else (
+                'Net Income' if 'Net Income' in df_fin.columns else None)
+            if ni_col:
+                hist_eps_g = _recent_growth(df_fin[ni_col], per_share=True, lookback=3)
+
+    live_earn_g = info.get('earningsGrowth')
+    live_earn_ok = (live_earn_g is not None and not pd.isna(live_earn_g) and -0.40 < float(live_earn_g) < 0.80)
+    if hist_eps_g is not None and live_earn_ok:
+        eps_raw = 0.75 * hist_eps_g + 0.25 * (float(live_earn_g) * 100.0)
+    elif hist_eps_g is not None:
+        eps_raw = hist_eps_g
+    elif live_earn_ok:
+        eps_raw = float(live_earn_g) * 100.0
+    else:
+        eps_raw = rev_g
+
+    # Realistic multi-year guardrail: sustainable EPS growth cannot indefinitely exceed Revenue growth by > +4.5%
+    if rev_g > 0:
+        eps_cap = min(28.0, rev_g + 4.5)
+        eps_floor = max(-10.0, rev_g - 6.0)
+        eps_g = clamp(min(max(eps_raw, eps_floor), eps_cap), -10.0, 28.0)
+    else:
+        eps_g = clamp(eps_raw, -12.0, 25.0)
+
+    # --- 3. Operating Cash Flow (OCF) & Free Cash Flow (FCF) Growth (recent 3Y, balanced average) ---
     cf_source = df_cf if (df_cf is not None and not df_cf.empty) else df_fin
-    ocf_g = eps_g
-    fcf_g = eps_g
+    core_anchor = 0.50 * rev_g + 0.50 * eps_g
+    ocf_g = core_anchor
+    fcf_g = core_anchor
+
     if cf_source is not None and not cf_source.empty:
         ocf_col = 'Operating Cash Flow' if 'Operating Cash Flow' in cf_source.columns else (
             'Cash Flow From Continuing Operating Activities' if 'Cash Flow From Continuing Operating Activities' in cf_source.columns else None)
         if ocf_col:
-            cagr_ocf = _per_share_cagr(cf_source[ocf_col])
-            if cagr_ocf is not None:
-                # Blend with EPS/Rev growth to smooth single-year working capital swings
-                ocf_g = clamp(0.6 * cagr_ocf + 0.4 * max(eps_g, rev_g))
+            rec_ocf = _recent_growth(cf_source[ocf_col], per_share=True, lookback=3)
+            if rec_ocf is not None:
+                # Smooth working-capital noise using balanced average (never biased max())
+                ocf_blend = 0.50 * rec_ocf + 0.50 * core_anchor
+                ocf_g = clamp(min(ocf_blend, max(rev_g, eps_g) + 2.5), -10.0, 25.0)
 
         fcf_col = 'Free Cash Flow' if 'Free Cash Flow' in cf_source.columns else None
         if fcf_col:
-            cagr_fcf = _per_share_cagr(cf_source[fcf_col])
-            if cagr_fcf is not None:
-                # Blend with OCF/EPS growth to smooth temporary CapEx cycle spikes
-                fcf_g = clamp(0.5 * cagr_fcf + 0.5 * max(ocf_g, eps_g))
+            rec_fcf = _recent_growth(cf_source[fcf_col], per_share=True, lookback=3)
+            if rec_fcf is not None:
+                # Smooth CapEx cycles and keep FCF growth anchored realistically to operating fundamentals
+                fcf_blend = 0.45 * rec_fcf + 0.55 * (0.50 * ocf_g + 0.50 * core_anchor)
+                fcf_g = clamp(min(fcf_blend, max(rev_g, eps_g) + 2.5), -10.0, 25.0)
         else:
             fcf_g = ocf_g
 
-    return {'eps_g': eps_g, 'rev_g': rev_g, 'ocf_g': ocf_g, 'fcf_g': fcf_g}
+    return {
+        'eps_g': round(eps_g, 2),
+        'rev_g': round(rev_g, 2),
+        'ocf_g': round(ocf_g, 2),
+        'fcf_g': round(fcf_g, 2),
+    }
 
 
 def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, years=5,
@@ -4128,22 +4374,29 @@ def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, 
 
     equal_weight = 1.0 / 9.0
 
-    # Helper for 20-year 2-stage DCF (10y Growth Stage + 10y Terminal Stage + Net Cash Adjustment)
-    def _calc_20y_discounted(base_ps, growth_pct, disc_pct, term_pct=4.0):
-        g_10 = min(max(growth_pct, 5.0), 22.0) / 100.0
+    # Helper for realistic 20-year 3-stage DCF (Yrs 1-5 Growth -> Yrs 6-10 Linear Fade -> Yrs 11-20 Terminal + Net Cash)
+    def _calc_20y_discounted(base_ps, growth_pct, disc_pct, term_pct=3.5):
+        g_init = min(max(growth_pct, 2.0), 18.0) / 100.0
         d = max(disc_pct, 6.0) / 100.0
-        gt = min(max(term_pct, 2.0), 5.0) / 100.0
-        x = (1.0 + g_10) / (1.0 + d)
-        y = (1.0 + gt) / (1.0 + d)
-        pv_10_growth = sum(x ** k for k in range(1, 11))
-        pv_10_term = (x ** 10) * sum(y ** k for k in range(1, 11))
-        pv_total = base_ps * (pv_10_growth + pv_10_term)
+        gt = min(max(term_pct, 2.0), 4.0) / 100.0
+        cf_curr = float(base_ps)
+        pv_total = 0.0
+        for yr_k in range(1, 21):
+            if yr_k <= 5:
+                g_k = g_init
+            elif yr_k <= 10:
+                fade_frac = (yr_k - 5) / 5.0
+                g_k = g_init + (gt - g_init) * fade_frac
+            else:
+                g_k = gt
+            cf_curr *= (1.0 + g_k)
+            pv_total += cf_curr / ((1.0 + d) ** yr_k)
         return max(pv_total + net_cash_per_share, pv_total * 0.5, price_fin * 0.05)
 
     # =========================================================
     # MODEL 1: Discounted Cash Flow 20-year (DCF-20)
     # =========================================================
-    ocf_g_20 = min(max(ocf_g, 5.0), 22.0)
+    ocf_g_20 = min(max(ocf_g, 2.0), 18.0)
     intrinsic_dcf20 = _calc_20y_discounted(ocf_per_share, ocf_g_20, dr, tg_20)
     future_dcf20 = intrinsic_dcf20 * ((1 + dr / 100.0) ** years)
     valuations['Discounted Cash Flow 20-year (DCF-20)'] = {
@@ -4153,13 +4406,13 @@ def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, 
         'growth_used': ocf_g_20,
         'discount_used': dr,
         'weight': equal_weight,
-        'description': f"20-year discounted Operating Cash Flow/Share ({sym}{ocf_per_share:.2f}): Years 1–10 at {ocf_g_20:.1f}%, Years 11–20 at {tg_20:.1f}%, WACC {dr:.1f}%, net cash adj ({sym}{net_cash_per_share:+.2f}/sh)."
+        'description': f"20-year discounted Operating Cash Flow/Share ({sym}{ocf_per_share:.2f}): Yrs 1–5 at {ocf_g_20:.1f}%, Yrs 6–10 fade to {tg_20:.1f}%, Yrs 11–20 at {tg_20:.1f}%, WACC {dr:.1f}%, net cash adj ({sym}{net_cash_per_share:+.2f}/sh)."
     }
 
     # =========================================================
     # MODEL 2: Discounted Free Cash Flow 20-year (DFCF-20)
     # =========================================================
-    fcf_g_20 = min(max(fcf_g, 5.0), 22.0)
+    fcf_g_20 = min(max(fcf_g, 2.0), 18.0)
     intrinsic_dfcf20 = _calc_20y_discounted(fcf_per_share, fcf_g_20, dr, tg_20)
     future_dfcf20 = intrinsic_dfcf20 * ((1 + dr / 100.0) ** years)
     valuations['Discounted Free Cash Flow 20-year (DFCF-20)'] = {
@@ -4169,13 +4422,13 @@ def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, 
         'growth_used': fcf_g_20,
         'discount_used': dr,
         'weight': equal_weight,
-        'description': f"20-year discounted Free Cash Flow/Share ({sym}{fcf_per_share:.2f}): Years 1–10 at {fcf_g_20:.1f}%, Years 11–20 at {tg_20:.1f}%, WACC {dr:.1f}%, net cash adj ({sym}{net_cash_per_share:+.2f}/sh)."
+        'description': f"20-year discounted Free Cash Flow/Share ({sym}{fcf_per_share:.2f}): Yrs 1–5 at {fcf_g_20:.1f}%, Yrs 6–10 fade to {tg_20:.1f}%, Yrs 11–20 at {tg_20:.1f}%, WACC {dr:.1f}%, net cash adj ({sym}{net_cash_per_share:+.2f}/sh)."
     }
 
     # =========================================================
     # MODEL 3: Discounted Net Income 20-year (DNI-20)
     # =========================================================
-    ni_g_20 = min(max(pe_g, 5.0), 22.0)
+    ni_g_20 = min(max(pe_g, 2.0), 18.0)
     intrinsic_dni20 = _calc_20y_discounted(eps_no_nri, ni_g_20, dr, tg_20)
     future_dni20 = intrinsic_dni20 * ((1 + dr / 100.0) ** years)
     valuations['Discounted Net Income 20-year (DNI-20)'] = {
@@ -4185,13 +4438,13 @@ def calculate_valuations(info, df_fin, avg_pe, growth_rate, discount_rate=10.0, 
         'growth_used': ni_g_20,
         'discount_used': dr,
         'weight': equal_weight,
-        'description': f"20-year discounted Net Income/Share ({sym}{eps_no_nri:.2f}): Years 1–10 at {ni_g_20:.1f}%, Years 11–20 at {tg_20:.1f}%, WACC {dr:.1f}%, net cash adj ({sym}{net_cash_per_share:+.2f}/sh)."
+        'description': f"20-year discounted Net Income/Share ({sym}{eps_no_nri:.2f}): Yrs 1–5 at {ni_g_20:.1f}%, Yrs 6–10 fade to {tg_20:.1f}%, Yrs 11–20 at {tg_20:.1f}%, WACC {dr:.1f}%, net cash adj ({sym}{net_cash_per_share:+.2f}/sh)."
     }
 
     # =========================================================
     # MODEL 4: Discounted Free Cash Flow Terminal (DFCF-Terminal)
     # =========================================================
-    fcf_g_term = min(max(fcf_g, 5.0), 25.0)
+    fcf_g_term = min(max(fcf_g, 2.0), 18.0)
     pv_stage1 = 0.0
     for i in range(1, years + 1):
         fcf_i = fcf_per_share * ((1.0 + fcf_g_term / 100.0) ** i)
@@ -6535,22 +6788,81 @@ if st.session_state.page_selector == "Dashboard":
                         )
 
                     is_quarterly = (timeframe_choice == tr("timeframe_quarterly"))
+                    _p_meta_t2 = info.get("_partial_year_meta") if info else None
+                    _has_partial_yr = bool(_p_meta_t2 and _p_meta_t2.get("year") is not None and 0 < _p_meta_t2.get("n_quarters", 0) < 4)
+                    forecast_eoy_chk = False
+                    if _has_partial_yr:
+                        _p_yr_chk = _p_meta_t2["year"]
+                        _rem_q_cnt = 4 - int(_p_meta_t2["n_quarters"])
+                        _chk_lbl = (
+                            f"🔮 חזה את {_rem_q_cnt} הרבעונים שנותרו עד סוף שנת {_p_yr_chk} (תחזית שנה מלאה Est. לכל הגרפים — בשנתי וברבעוני)"
+                            if st.session_state.language == "he"
+                            else f"🔮 Forecast Remaining {_rem_q_cnt} Quarter(s) to End of {_p_yr_chk} (Full-Year Est. across Annual & Quarterly Charts)"
+                        )
+                        forecast_eoy_chk = st.checkbox(
+                            _chk_lbl,
+                            value=False,
+                            key=f"tab2_forecast_eoy_{ticker_input}",
+                        )
+
+                    _src_fin_a, _src_bs_a, _src_cf_a = df_fin_a, df_bs_a, df_cf_a
+                    _src_fin_q, _src_bs_q, _src_cf_q = df_fin_q, df_bs_q, df_cf_q
+                    _est_qs_list = []
+                    _est_rev_yoy = None
+                    if forecast_eoy_chk and _has_partial_yr:
+                        (
+                            _src_fin_a, _src_bs_a, _src_cf_a,
+                            _src_fin_q, _src_bs_q, _src_cf_q,
+                            _est_qs_list, _est_rev_yoy,
+                        ) = _build_year_end_forecast_dfs(
+                            df_fin_a, df_bs_a, df_cf_a,
+                            df_fin_q, df_bs_q, df_cf_q,
+                            _p_meta_t2,
+                        )
+
                     max_slice = selected_years_tab2 * 4 if is_quarterly else selected_years_tab2
-                    df_fin = (df_fin_q.tail(max_slice) if df_fin_q is not None and not df_fin_q.empty else df_fin_q) if is_quarterly else (df_fin_a.tail(max_slice) if df_fin_a is not None and not df_fin_a.empty else df_fin_a)
-                    df_bs = (df_bs_q.tail(max_slice) if df_bs_q is not None and not df_bs_q.empty else df_bs_q) if is_quarterly else (df_bs_a.tail(max_slice) if df_bs_a is not None and not df_bs_a.empty else df_bs_a)
-                    df_cf = (df_cf_q.tail(max_slice) if df_cf_q is not None and not df_cf_q.empty else df_cf_q) if is_quarterly else (df_cf_a.tail(max_slice) if df_cf_a is not None and not df_cf_a.empty else df_cf_a)
+                    df_fin = (_src_fin_q.tail(max_slice) if _src_fin_q is not None and not _src_fin_q.empty else _src_fin_q) if is_quarterly else (_src_fin_a.tail(max_slice) if _src_fin_a is not None and not _src_fin_a.empty else _src_fin_a)
+                    df_bs = (_src_bs_q.tail(max_slice) if _src_bs_q is not None and not _src_bs_q.empty else _src_bs_q) if is_quarterly else (_src_bs_a.tail(max_slice) if _src_bs_a is not None and not _src_bs_a.empty else _src_bs_a)
+                    df_cf = (_src_cf_q.tail(max_slice) if _src_cf_q is not None and not _src_cf_q.empty else _src_cf_q) if is_quarterly else (_src_cf_a.tail(max_slice) if _src_cf_a is not None and not _src_cf_a.empty else _src_cf_a)
                     _tab2_fin_curr = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or "USD")
                     if _tab2_fin_curr != "USD":
                         df_fin = _convert_statement_df_to_usd(df_fin, _tab2_fin_curr, is_quarterly=is_quarterly)
                         df_bs = _convert_statement_df_to_usd(df_bs, _tab2_fin_curr, is_quarterly=is_quarterly)
                         df_cf = _convert_statement_df_to_usd(df_cf, _tab2_fin_curr, is_quarterly=is_quarterly)
-                    _p_meta_t2 = info.get("_partial_year_meta") if info else None
+
                     _p_ytd_label = None
-                    if not is_quarterly and _p_meta_t2:
+                    _p_est_label = None
+                    if _has_partial_yr:
                         _p_yr = _p_meta_t2.get("year")
                         _p_nq = _p_meta_t2.get("n_quarters", 0)
-                        _p_qs = _p_meta_t2.get("quarters", [])
-                        if _p_yr is not None and _p_nq > 0 and _p_nq < 4:
+                        if forecast_eoy_chk and _est_qs_list:
+                            if not is_quarterly:
+                                _p_est_label = f"{_p_yr} (Est.)"
+                                for _df_name in ("df_fin", "df_bs", "df_cf"):
+                                    _d = locals().get(_df_name)
+                                    if _d is not None and not _d.empty and _p_yr in _d.index:
+                                        _d = _d.copy()
+                                        _d.index = [_p_est_label if idx == _p_yr else idx for idx in _d.index]
+                                        if _df_name == "df_fin":
+                                            df_fin = _d
+                                        elif _df_name == "df_bs":
+                                            df_bs = _d
+                                        else:
+                                            df_cf = _d
+                            else:
+                                _est_set = set(_est_qs_list)
+                                for _df_name in ("df_fin", "df_bs", "df_cf"):
+                                    _d = locals().get(_df_name)
+                                    if _d is not None and not _d.empty:
+                                        _d = _d.copy()
+                                        _d.index = [f"{idx} (Est)" if str(idx) in _est_set else idx for idx in _d.index]
+                                        if _df_name == "df_fin":
+                                            df_fin = _d
+                                        elif _df_name == "df_bs":
+                                            df_bs = _d
+                                        else:
+                                            df_cf = _d
+                        elif not is_quarterly:
                             _p_ytd_label = f"{_p_yr} ({_p_nq}Q YTD)"
                             for _df_name in ("df_fin", "df_bs", "df_cf"):
                                 _d = locals().get(_df_name)
@@ -6605,7 +6917,25 @@ if st.session_state.page_selector == "Dashboard":
                             f'</div>',
                             unsafe_allow_html=True
                         )
-                        if _p_ytd_label and _p_meta_t2:
+                        if forecast_eoy_chk and _est_qs_list and _p_meta_t2:
+                            _act_span = f"{_p_meta_t2['quarters'][0]}–{_p_meta_t2['quarters'][-1]}" if len(_p_meta_t2.get('quarters', [])) > 1 else _p_meta_t2['quarters'][0]
+                            _est_span = ", ".join(_est_qs_list)
+                            _yoy_txt = (
+                                f" &nbsp;|&nbsp; {'צפי צמיחת הכנסות שנתית' if st.session_state.language == 'he' else 'Est. Full-Year Rev Growth'}: <strong style='color:#10b981;'>{_est_rev_yoy:+.1f}%</strong>"
+                                if _est_rev_yoy is not None else ""
+                            )
+                            _fc_msg = (
+                                f"🔮 <strong>מצב תחזית שנה מלאה ({_p_meta_t2['year']} Est.)</strong>: מבוסס על <strong>{_p_meta_t2['n_quarters']} רבעונים בפועל</strong> ({_act_span}) + <strong>חיזוי עונתי לרבעונים שנותרו</strong> ({_est_span}) לפי קצב הצמיחה השנה (YTD YoY).{_yoy_txt}"
+                                if st.session_state.language == "he"
+                                else f"🔮 <strong>Full-Year Forecast Mode ({_p_meta_t2['year']} Est.)</strong>: Combining <strong>{_p_meta_t2['n_quarters']} actual quarters</strong> ({_act_span}) + <strong>seasonal forecast</strong> for remaining quarter(s) ({_est_span}) using YTD YoY growth.{_yoy_txt}"
+                            )
+                            st.markdown(
+                                f'<div style="background:#1c1b36;border:1px solid #6366f180;border-left:4px solid #8b5cf6;'
+                                f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#e2e8f0;">'
+                                f'{_fc_msg}</div>',
+                                unsafe_allow_html=True
+                            )
+                        elif _p_ytd_label and _p_meta_t2:
                             _q_span = f"{_p_meta_t2['quarters'][0]}–{_p_meta_t2['quarters'][-1]}" if len(_p_meta_t2.get('quarters', [])) > 1 else _p_meta_t2['quarters'][0]
                             _ytd_msg = (
                                 f"📌 <strong>{_p_ytd_label}</strong>: שנת {_p_meta_t2['year']} טרם הסתיימה — מוצגת סכימה מצטברת של <strong>{_p_meta_t2['n_quarters']} רבעונים</strong> שדווחו עד כה ({_q_span}). נתוני מאזן משקפים את הרבעון האחרון שדווח."
@@ -6704,90 +7034,6 @@ if st.session_state.page_selector == "Dashboard":
                             )
                             if fig_sankey:
                                 st.plotly_chart(fig_sankey, use_container_width=True)
-
-                        # ── RESTORED QUALTRIM-STYLE YOY GROWTH (%) CHARTS (REVENUE & PROFITABILITY) ──
-                        st.markdown("---")
-                        st.subheader(
-                            "📊 צמיחת הכנסות וצמיחת רווחיות באחוזים (YoY Growth %)"
-                            if _is_he_t2
-                            else "📊 Revenue Growth (%) & Profitability Growth (%) — YoY"
-                        )
-                        _g_col1, _g_col2, _g_col3 = st.columns([1.2, 1.2, 1.6])
-                        with _g_col1:
-                            _g_chart_type = st.selectbox(
-                                "Chart Type / תצוגה" if _is_he_t2 else "Chart Type",
-                                options=["Quarterly (רבעוני)" if _is_he_t2 else "Quarterly", "Annual (שנתי)" if _is_he_t2 else "Annual"],
-                                index=0,
-                                key="yoy_growth_chart_type",
-                            )
-                        with _g_col2:
-                            _g_view_mode = st.selectbox(
-                                "View / חישוב צמיחה" if _is_he_t2 else "View",
-                                options=["YOY Growth (מול שנה שעברה)" if _is_he_t2 else "YOY Growth", "QoQ / Period Growth (מול תקופה קודמת)" if _is_he_t2 else "QoQ / Period Growth"],
-                                index=0,
-                                key="yoy_growth_view_mode",
-                            )
-                        with _g_col3:
-                            _prof_default_idx = 0 if earnings_choice == "Net Income (Bottom Line)" else 1
-                            _g_prof_metric = st.selectbox(
-                                "מדד רווחיות (Profitability Metric)" if _is_he_t2 else "Profitability Metric",
-                                options=[
-                                    "Net Income (רווח נקי)" if _is_he_t2 else "Net Income",
-                                    "Operating Income / EBIT (רווח תפעולי)" if _is_he_t2 else "Operating Income / EBIT",
-                                    "Gross Profit (רווח גולמי)" if _is_he_t2 else "Gross Profit",
-                                ],
-                                index=_prof_default_idx,
-                                key="yoy_growth_prof_metric",
-                            )
-
-                        _g_is_q = "Quarterly" in _g_chart_type or "רבעוני" in _g_chart_type
-                        _g_mode = "yoy" if "YOY" in _g_view_mode else "qoq"
-                        _g_df_full = df_fin_q if _g_is_q else df_fin_a
-                        _g_max_periods = (selected_years_tab2 * 4) if _g_is_q else selected_years_tab2
-                        _g_mode_lbl = "YOY Growth" if _g_mode == "yoy" else ("QoQ Growth" if _g_is_q else "YoY Growth")
-                        _g_tf_lbl = ("רבעוני" if _g_is_q else "שנתי") if _is_he_t2 else ("Quarterly" if _g_is_q else "Annual")
-
-                        if _g_df_full is not None and not _g_df_full.empty:
-                            _g_rev_col = "Total Revenue" if "Total Revenue" in _g_df_full.columns else ("Operating Revenue" if "Operating Revenue" in _g_df_full.columns else None)
-                            if _g_rev_col:
-                                _rev_g_title = (
-                                    f"🟥 צמיחת הכנסות באחוזים — Total Revenues ({_g_mode_lbl} % | {_g_tf_lbl} · {selected_years_tab2} שנים)"
-                                    if _is_he_t2
-                                    else f"🟥 Total Revenues — {_g_mode_lbl} (%) ({_g_tf_lbl} · {selected_years_tab2} Years)"
-                                )
-                                fig_rev_yoy = create_yoy_growth_bar_chart(
-                                    _g_df_full, _g_rev_col, _rev_g_title,
-                                    is_quarterly=_g_is_q, max_periods=_g_max_periods,
-                                    bar_color="#f24e4e", neg_color="#991b1b", growth_mode=_g_mode,
-                                    df_q_for_ytd=df_fin_q, partial_meta=_p_meta_t2,
-                                )
-                                if fig_rev_yoy:
-                                    st.plotly_chart(fig_rev_yoy, use_container_width=True)
-
-                            if "Net Income" in _g_prof_metric:
-                                _g_prof_col = "Net Income" if "Net Income" in _g_df_full.columns else None
-                                _prof_lbl = "רווח נקי (Net Income)" if _is_he_t2 else "Net Income"
-                            elif "Operating" in _g_prof_metric:
-                                _g_prof_col = "Operating Income" if "Operating Income" in _g_df_full.columns else ("EBIT" if "EBIT" in _g_df_full.columns else None)
-                                _prof_lbl = "רווח תפעולי (Operating Income)" if _is_he_t2 else "Operating Income / EBIT"
-                            else:
-                                _g_prof_col = "Gross Profit" if "Gross Profit" in _g_df_full.columns else None
-                                _prof_lbl = "רווח גולמי (Gross Profit)" if _is_he_t2 else "Gross Profit"
-
-                            if _g_prof_col:
-                                _prof_g_title = (
-                                    f"🟥 צמיחת רווחיות באחוזים — {_prof_lbl} ({_g_mode_lbl} % | {_g_tf_lbl} · {selected_years_tab2} שנים)"
-                                    if _is_he_t2
-                                    else f"🟥 Profitability Growth ({_prof_lbl}) — {_g_mode_lbl} (%) ({_g_tf_lbl} · {selected_years_tab2} Years)"
-                                )
-                                fig_prof_yoy = create_yoy_growth_bar_chart(
-                                    _g_df_full, _g_prof_col, _prof_g_title,
-                                    is_quarterly=_g_is_q, max_periods=_g_max_periods,
-                                    bar_color="#f24e4e", neg_color="#991b1b", growth_mode=_g_mode,
-                                    df_q_for_ytd=df_fin_q, partial_meta=_p_meta_t2,
-                                )
-                                if fig_prof_yoy:
-                                    st.plotly_chart(fig_prof_yoy, use_container_width=True)
 
                         st.markdown("---")
                         # --- Margin Charts (Gross + Net/Op side by side) ---
@@ -8333,8 +8579,8 @@ if st.session_state.page_selector == "Dashboard":
                 # TAB 9: FINANCIAL PROJECTIONS
                 # ==========================================
                 with tab9:
-                    render_financial_forecasting_tab(df_fin_a, fin_curr=fin_curr)
-                    render_manual_valuation_calculator(info, df_fin_a, ticker_input)
+                    render_financial_forecasting_tab(df_fin_a, fin_curr=fin_curr, info=info)
+                    render_manual_valuation_calculator(info, df_fin_a, ticker_input, df_fin_q=df_fin_q)
 
             else:
                 st.error(tr("error_failed_retrieve_data"))
