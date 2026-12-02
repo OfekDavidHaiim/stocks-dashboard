@@ -3497,7 +3497,8 @@ def _build_year_end_forecast_dfs(df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, 
         new_q_rows = {mq: {} for mq in missing_qs}
 
         for col in df_q_out.columns:
-            curr_s = pd.to_numeric(df_q_out.loc[rep_present, col], errors="coerce").dropna()
+            col_all = pd.to_numeric(df_q_out[col], errors="coerce").dropna()
+            curr_s = col_all.reindex(rep_present).dropna()
             if curr_s.empty:
                 continue
 
@@ -3508,26 +3509,91 @@ def _build_year_end_forecast_dfs(df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, 
                     new_q_rows[mq][col] = last_sh
                 continue
 
-            # Compute YTD YoY growth rate (matching quarters of yr vs yr-1)
-            prev_valid = [pq for pq in prev_rep_present if pq in df_q_out.index]
-            ytd_g = None
-            if len(prev_valid) == len(rep_present):
-                prev_s = pd.to_numeric(df_q_out.loc[prev_valid, col], errors="coerce").dropna()
-                if len(prev_s) == len(curr_s) and abs(float(prev_s.sum())) > 1e-9:
-                    raw_g = (float(curr_s.sum()) - float(prev_s.sum())) / abs(float(prev_s.sum()))
-                    ytd_g = max(-0.35, min(0.65, raw_g))
+            # 1. Compute outlier-proof YoY growth from individual matching quarters (median + latest quarter)
+            # Using individual-quarter median + conservative min with latest quarter prevents a mid-year
+            # accounting/FX step-change (e.g. MELI Argentina inflation jump) from double-counting!
+            q_yoy_list = []
+            for rq in rep_present:
+                pq = f"{yr - 1}{rq[4:]}"
+                if rq in col_all.index and pq in col_all.index:
+                    cv = float(col_all.loc[rq])
+                    pv = float(col_all.loc[pq])
+                    if abs(pv) > 1e-9 and (cv * pv > 0):
+                        q_yoy_list.append((cv - pv) / abs(pv))
 
-            avg_curr = float(curr_s.mean())
+            robust_yoy = None
+            if q_yoy_list:
+                med_yoy = float(np.median(q_yoy_list))
+                latest_yoy = float(q_yoy_list[-1])
+                # Take the more conservative (closer to zero / lower) if there was a huge base distortion
+                if med_yoy > 0 and latest_yoy > 0:
+                    robust_yoy = min(med_yoy, latest_yoy)
+                else:
+                    robust_yoy = med_yoy
+                robust_yoy = max(-0.25, min(0.35, robust_yoy))
+
+            # Sequential tracker so multi-quarter forecasts (e.g. Q3 -> Q4) chain cleanly
+            prev_val_tracker = float(curr_s.iloc[-1])
+            med_curr = float(np.median(curr_s.values))
+
             for mq in missing_qs:
-                prev_mq = f"{yr - 1}{mq[4:]}"
-                est_v = None
-                if prev_mq in df_q_out.index and ytd_g is not None:
-                    pv = pd.to_numeric(df_q_out.loc[prev_mq, col], errors="coerce")
-                    if pd.notna(pv) and np.isfinite(float(pv)):
-                        est_v = float(pv) * (1.0 + ytd_g)
-                if est_v is None:
-                    est_v = avg_curr
+                q_tag = mq[4:]  # e.g. 'Q4'
+                q_num = int(q_tag[1])
+
+                # 2. Historical Median Seasonal QoQ for THIS exact quarter (e.g. Q4 vs Q3 over last 4 years)
+                seasonal_qoq_samples = []
+                for hist_y in range(yr - 5, yr):
+                    this_hq = f"{hist_y}Q{q_num}"
+                    prev_hq = f"{hist_y}Q{q_num - 1}" if q_num > 1 else f"{hist_y - 1}Q4"
+                    if this_hq in col_all.index and prev_hq in col_all.index:
+                        v_this = float(col_all.loc[this_hq])
+                        v_prev = float(col_all.loc[prev_hq])
+                        if abs(v_prev) > 1e-9 and (v_this * v_prev > 0):
+                            seasonal_qoq_samples.append((v_this - v_prev) / abs(v_prev))
+
+                med_seasonal_qoq = None
+                est_from_seasonal = None
+                if seasonal_qoq_samples:
+                    # Use last up to 4 years, median automatically ignores one-off +/-50% anomalies
+                    med_seasonal_qoq = float(np.median(seasonal_qoq_samples[-4:]))
+                    med_seasonal_qoq = max(-0.25, min(0.25, med_seasonal_qoq))
+                    if prev_val_tracker > 0:
+                        est_from_seasonal = prev_val_tracker * (1.0 + med_seasonal_qoq)
+
+                # 3. Same-quarter-prior-year YoY estimate
+                prev_mq = f"{yr - 1}{q_tag}"
+                est_from_yoy = None
+                pv_same_q = None
+                if prev_mq in col_all.index:
+                    pv_same_q = float(col_all.loc[prev_mq])
+                    if robust_yoy is not None and np.isfinite(pv_same_q):
+                        est_from_yoy = pv_same_q * (1.0 + robust_yoy)
+
+                # 4. Blend (favoring seasonal median QoQ when available, as it anchors directly to the current run-rate)
+                if est_from_seasonal is not None and est_from_yoy is not None:
+                    est_v = 0.65 * est_from_seasonal + 0.35 * est_from_yoy
+                elif est_from_seasonal is not None:
+                    est_v = est_from_seasonal
+                elif est_from_yoy is not None:
+                    est_v = est_from_yoy
+                else:
+                    est_v = med_curr
+
+                # 5. Sanity Guardrail (Cap): prevent any single accounting/FX distortion from creating wild QoQ spikes
+                if prev_val_tracker > 0 and est_v > 0:
+                    # Allow up to +20% QoQ normally (or up to median seasonal + 2% if legitimately seasonal like holiday Q4, max +25%)
+                    max_qoq_up = max(0.20, min(0.25, (med_seasonal_qoq or 0.15) + 0.02))
+                    if med_seasonal_qoq is not None and med_seasonal_qoq >= 0:
+                        max_qoq_up = min(max_qoq_up, max(0.18, med_seasonal_qoq + 0.03))
+                    est_v = min(est_v, prev_val_tracker * (1.0 + max_qoq_up))
+                    est_v = max(est_v, prev_val_tracker * 0.75)
+
+                # Secondary YoY guardrail: never exceed 1.35x of same quarter last year (when positive)
+                if pv_same_q is not None and pv_same_q > 0 and est_v > 0:
+                    est_v = min(est_v, pv_same_q * 1.35)
+
                 new_q_rows[mq][col] = est_v
+                prev_val_tracker = est_v
 
         # Recompute core accounting identities cleanly for each forecasted quarter
         for mq, r_dict in new_q_rows.items():
