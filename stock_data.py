@@ -867,6 +867,113 @@ def get_sector_sentiment_data(ticker_symbol: str, sector: str, industry: str = "
     return result
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_stock_news(ticker_symbol: str, limit: int = 8) -> list:
+    """
+    Fetch recent news articles for any ticker (US & international/.TA) using crumb-free,
+    SSL-safe direct HTTP endpoints:
+      1. Yahoo Finance Search News API (query2.finance.yahoo.com/v1/finance/search)
+      2. Yahoo Finance Direct RSS feed (feeds.finance.yahoo.com/rss/2.0/headline)
+      3. yfinance fallback
+    Returns list of dicts: {title, publisher, link, pub_date}.
+    """
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+
+    sym = (ticker_symbol or "").strip().upper()
+    if not sym:
+        return []
+
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    articles = []
+    seen_titles = set()
+
+    # 1. Primary: Direct Yahoo Finance Search News API (crumb-free)
+    try:
+        url1 = f"https://query2.finance.yahoo.com/v1/finance/search?q={urllib.parse.quote(sym)}&quotesCount=0&newsCount={max(limit, 10)}"
+        r1 = requests.get(url1, headers=headers, timeout=8)
+        if r1.status_code == 200:
+            for item in (r1.json().get("news") or []):
+                title = str(item.get("title") or "").strip()
+                link = str(item.get("link") or "").strip()
+                if not title or not link or title.lower() in seen_titles:
+                    continue
+                seen_titles.add(title.lower())
+                publisher = str(item.get("publisher") or "Yahoo Finance").strip()
+                pub_ts = item.get("providerPublishTime")
+                try:
+                    date_str = pd.to_datetime(pub_ts, unit="s").strftime("%Y-%m-%d %H:%M") if pub_ts else ""
+                except Exception:
+                    date_str = ""
+                articles.append({
+                    "title": title,
+                    "publisher": publisher,
+                    "link": link,
+                    "pub_date": date_str,
+                })
+                if len(articles) >= limit:
+                    return articles
+    except Exception:
+        pass
+
+    # 2. Fallback / Enricher: Direct Yahoo Finance RSS (works great for .TA & international stocks too!)
+    if len(articles) < limit:
+        try:
+            url2 = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={urllib.parse.quote(sym)}&region=US&lang=en-US"
+            r2 = requests.get(url2, headers=headers, timeout=8)
+            if r2.status_code == 200 and "<item>" in r2.text:
+                root = ET.fromstring(r2.content)
+                for it in root.findall(".//item"):
+                    title = (it.findtext("title") or "").strip()
+                    link = (it.findtext("link") or "").strip()
+                    if not title or not link or title.lower() in seen_titles:
+                        continue
+                    seen_titles.add(title.lower())
+                    pub_raw = (it.findtext("pubDate") or "").strip()
+                    date_str = pub_raw
+                    if pub_raw:
+                        try:
+                            date_str = parsedate_to_datetime(pub_raw).strftime("%Y-%m-%d %H:%M")
+                        except Exception:
+                            try:
+                                date_str = pd.to_datetime(pub_raw).strftime("%Y-%m-%d %H:%M")
+                            except Exception:
+                                pass
+                    src_el = it.find("source")
+                    publisher = (src_el.text.strip() if (src_el is not None and src_el.text) else "Yahoo Finance")
+                    articles.append({
+                        "title": title,
+                        "publisher": publisher,
+                        "link": link,
+                        "pub_date": date_str,
+                    })
+                    if len(articles) >= limit:
+                        break
+        except Exception:
+            pass
+
+    # 3. Last-resort yfinance fallback
+    if not articles:
+        try:
+            raw_news = yf.Ticker(sym).news or []
+            for item in raw_news[:limit]:
+                content = item.get("content", {}) if isinstance(item, dict) else {}
+                title = (content.get("title") if content else item.get("title", "")) or ""
+                publisher = (content.get("provider", {}).get("displayName") if content else item.get("publisher", "")) or "Yahoo Finance"
+                link = (content.get("canonicalUrl", {}).get("url") if content else item.get("link", "")) or ""
+                pub_time = (content.get("pubDate") if content else item.get("providerPublishTime", "")) or ""
+                try:
+                    date_str = pd.to_datetime(pub_time, unit="s").strftime("%Y-%m-%d %H:%M") if isinstance(pub_time, (int, float)) else pd.to_datetime(pub_time).strftime("%Y-%m-%d %H:%M")
+                except Exception:
+                    date_str = str(pub_time)
+                if title and link:
+                    articles.append({"title": title, "publisher": publisher, "link": link, "pub_date": date_str})
+        except Exception:
+            pass
+
+    return articles[:limit]
+
+
 def create_sector_divergence_chart(stock_hist, etf_hist, ticker_symbol, etf_ticker):
     """Creates a normalized comparison chart of stock vs. sector ETF (base=100)."""
     fig = go.Figure()
@@ -8421,44 +8528,28 @@ if st.session_state.page_selector == "Dashboard":
 
                     # ── SECTION B: NEWS FEED ──────────────────────────────────────────
                     st.subheader(tr("news_feed"))
-                    try:
-                        ticker_obj = yf.Ticker(ticker_input)
-                        news_list = ticker_obj.news
-                    except Exception:
-                        news_list = []
+                    news_list = fetch_stock_news(ticker_input, limit=8)
 
-                    if news_list and isinstance(news_list, list):
-                        for item in news_list[:6]:
-                            content = item.get("content", {})
-                            if content:
-                                title = content.get("title", "")
-                                provider = content.get("provider", {})
-                                publisher = provider.get("displayName", "")
-                                canonical_url = content.get("canonicalUrl", {})
-                                link = canonical_url.get("url", "")
-                                pub_time = content.get("pubDate", "")
-                            else:
-                                title = item.get("title", "")
-                                publisher = item.get("publisher", "")
-                                link = item.get("link", "")
-                                pub_time = item.get("providerPublishTime", "")
-
-                            try:
-                                if isinstance(pub_time, (int, float)):
-                                    date_str = pd.to_datetime(pub_time, unit='s').strftime('%Y-%m-%d %H:%M')
-                                else:
-                                    date_str = pd.to_datetime(pub_time).strftime('%Y-%m-%d %H:%M')
-                            except Exception:
-                                date_str = str(pub_time)
+                    if news_list:
+                        for item in news_list:
+                            title = item.get("title", "")
+                            publisher = item.get("publisher", "Yahoo Finance")
+                            link = item.get("link", "")
+                            date_str = item.get("pub_date", "")
 
                             if st.session_state.language == "he":
                                 title = translate_text(title)
                                 publisher = translate_text(publisher)
 
-                            st.markdown(f"#### {title}")
-                            st.write(tr("published_by").format(publisher=publisher, date=date_str))
-                            st.markdown(f"[**{tr('read_article')}**]({link})")
-                            st.markdown("---")
+                            st.markdown(
+                                f'<div style="background:#1c2030;border:1px solid #2a2e39;border-left:3px solid #2962ff;'
+                                f'border-radius:8px;padding:14px 18px;margin-bottom:12px;">'
+                                f'<div style="font-size:16px;font-weight:700;color:#ffffff;margin-bottom:6px;font-family:Outfit,Rubik,sans-serif;">{title}</div>'
+                                f'<div style="font-size:12px;color:#848e9c;margin-bottom:8px;">{tr("published_by").format(publisher=publisher, date=date_str)}</div>'
+                                f'<a href="{link}" target="_blank" style="color:#60a5fa;font-weight:700;font-size:13px;text-decoration:none;">🔗 {tr("read_article")} →</a>'
+                                f'</div>',
+                                unsafe_allow_html=True,
+                            )
                     else:
                         st.info(tr("no_news_available"))
 
