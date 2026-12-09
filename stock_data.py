@@ -1015,8 +1015,8 @@ def fetch_stock_news(ticker_symbol: str, limit: int = 8) -> list:
         except Exception:
             pass
 
-    # 3. Last-resort yfinance fallback
-    if not articles:
+    # 3. Last-resort yfinance fallback (skip in cloud mode where Yahoo blocks datacenter IPs)
+    if not articles and not IS_CLOUD_MODE:
         try:
             raw_news = yf.Ticker(sym).news or []
             for item in raw_news[:limit]:
@@ -2029,7 +2029,9 @@ def _fetch_statement(ticker_obj, method_name, freq, fallback_attr):
                         return df_direct
     except Exception:
         pass
-    # 2. Fallback: yfinance get_* API
+    # 2. Fallback: yfinance get_* API (skip in cloud mode to prevent 30s+ 429 hangs on Render)
+    if IS_CLOUD_MODE:
+        return pd.DataFrame()
     try:
         fn = getattr(ticker_obj, method_name)
         df = fn(freq=freq, pretty=True, as_dict=False)
@@ -3883,40 +3885,141 @@ def _load_screener_meta_lookup() -> dict:
     return {}
 
 
+def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
+    """
+    Ultra-fast (~0.3s), crumb-free company profile fetcher via TradingView Scanner API.
+    Returns longName, sector, industry, fullTimeEmployees, beta, marketCap, ratios & growth.
+    Works for US and Israeli (.TA) equities on cloud servers without Yahoo 429 blocks.
+    """
+    out = {}
+    try:
+        sym = (ticker_symbol or "").strip().upper()
+        if not sym:
+            return out
+        tv_market = "israel" if sym.endswith(".TA") else "america"
+        tv_sym = sym[:-3] if sym.endswith(".TA") else sym.replace("-", ".")
+        cols = [
+            "name", "description", "sector", "industry", "number_of_employees",
+            "beta_1_year", "market_cap_basic", "price_earnings_ttm",
+            "dividend_yield_recent", "total_revenue_yoy_growth_ttm",
+            "earnings_per_share_diluted_yoy_growth_ttm", "price_sales_ratio",
+        ]
+        r = requests.post(
+            f"https://scanner.tradingview.com/{tv_market}/scan",
+            json={
+                "filter": [{"left": "name", "operation": "equal", "right": tv_sym}],
+                "columns": cols,
+                "range": [0, 1],
+            },
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            timeout=4,
+        )
+        if r.status_code == 200:
+            data = r.json().get("data", [])
+            if data:
+                vals = dict(zip(cols, data[0].get("d", [])))
+                if vals.get("description"):
+                    out["longName"] = str(vals["description"])
+                    out["shortName"] = str(vals["description"])
+                if vals.get("sector"):
+                    out["sector"] = str(vals["sector"])
+                if vals.get("industry"):
+                    out["industry"] = str(vals["industry"])
+                if vals.get("number_of_employees") is not None:
+                    try:
+                        out["fullTimeEmployees"] = int(float(vals["number_of_employees"]))
+                    except Exception:
+                        pass
+                if vals.get("beta_1_year") is not None:
+                    try:
+                        out["beta"] = float(vals["beta_1_year"])
+                    except Exception:
+                        pass
+                if vals.get("market_cap_basic") is not None:
+                    try:
+                        out["marketCap"] = float(vals["market_cap_basic"])
+                    except Exception:
+                        pass
+                if vals.get("price_earnings_ttm") is not None:
+                    try:
+                        pe_v = float(vals["price_earnings_ttm"])
+                        if pe_v > 0:
+                            out["trailingPE"] = pe_v
+                    except Exception:
+                        pass
+                if vals.get("dividend_yield_recent") is not None:
+                    try:
+                        out["dividendYield"] = float(vals["dividend_yield_recent"]) / 100.0
+                    except Exception:
+                        pass
+                if vals.get("total_revenue_yoy_growth_ttm") is not None:
+                    try:
+                        out["revenueGrowth"] = float(vals["total_revenue_yoy_growth_ttm"]) / 100.0
+                    except Exception:
+                        pass
+                if vals.get("earnings_per_share_diluted_yoy_growth_ttm") is not None:
+                    try:
+                        out["earningsGrowth"] = float(vals["earnings_per_share_diluted_yoy_growth_ttm"]) / 100.0
+                    except Exception:
+                        pass
+                if vals.get("price_sales_ratio") is not None:
+                    try:
+                        ps_v = float(vals["price_sales_ratio"])
+                        if ps_v > 0:
+                            out["priceToSalesTrailing12Months"] = ps_v
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return out
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_dividends_and_holders(ticker_symbol: str):
     """Fetch dividends, major_holders, and insider_transactions in parallel with strict timeout cap."""
+    if IS_CLOUD_MODE:
+        # In cloud mode, dividends are extracted directly from history['Dividends'] (0ms)
+        # and slow yfinance holder scrapes are skipped so Dashboard loads in ~2-4 seconds.
+        return None, None, None
     t_obj = yf.Ticker(ticker_symbol)
     def _get(attr):
         try:
             return getattr(t_obj, attr)
         except Exception:
             return None
-    _cap = 2.0 if IS_CLOUD_MODE else 3.5
     _ex = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     f_div = _ex.submit(_get, "dividends")
     f_mh  = _ex.submit(_get, "major_holders")
     f_ins = _ex.submit(_get, "insider_transactions")
-    def _wait(fut, sec=_cap):
+    def _wait(fut, sec=3.5):
         try:
             return fut.result(timeout=sec)
         except Exception:
             return None
-    res = (_wait(f_div, _cap), _wait(f_mh, _cap), _wait(f_ins, _cap))
+    res = (_wait(f_div, 3.5), _wait(f_mh, 3.5), _wait(f_ins, 3.5))
     _ex.shutdown(wait=False)
     return res
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 14):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 15):
 
     stock = yf.Ticker(ticker_symbol)
 
     def _safe_info():
+        if IS_CLOUD_MODE:
+            # On cloud servers (Render), TradingView Scanner gives Sector, Industry, Employees,
+            # Beta, MarketCap, Growth in ~0.3s without yfinance 429 hangs!
+            return _fetch_tradingview_profile(ticker_symbol)
         try:
-            return dict(stock.info) if stock.info else {}
+            d = dict(stock.info) if stock.info else {}
         except Exception:
-            return {}
+            d = {}
+        if not d.get("industry") or not d.get("fullTimeEmployees"):
+            tv_p = _fetch_tradingview_profile(ticker_symbol)
+            for k, v in tv_p.items():
+                d.setdefault(k, v)
+        return d
 
     def _safe_chart():
         h, m = _fetch_direct_yahoo_chart(ticker_symbol, range_str="10y")
@@ -3927,9 +4030,9 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 14):
                     break
         return h, m
 
-    # Wave 1: Launch all 8 Yahoo calls in parallel; as soon as chart returns (~0.5s),
-    # immediately launch SEC EDGAR in parallel with the remaining calls!
-    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=10)
+    # Wave 1: Launch Yahoo direct calls + TradingView profile in parallel; as soon as chart
+    # returns (~0.4s), launch SEC EDGAR in parallel with the remaining calls!
+    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
     f_fin_a = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "yearly",    "financials")
     f_bs_a  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "yearly",    "balance_sheet")
     f_cf_a  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "yearly",    "cashflow")
@@ -3945,7 +4048,7 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 14):
         except Exception:
             return default
 
-    # Wait for fast direct Yahoo chart first (~0.5s) so we can launch SEC EDGAR immediately in parallel
+    # Wait for fast direct Yahoo chart first (~0.4s) so we can launch SEC EDGAR immediately in parallel
     history, chart_meta = _res(f_chart, (pd.DataFrame(), {}), 5.0)
     raw_trade_curr_early = (chart_meta.get("currency") if chart_meta else None) or ("ILA" if ticker_symbol.upper().endswith(".TA") else "USD")
     splits_early = history['Stock Splits'] if (history is not None and not history.empty and 'Stock Splits' in history.columns) else pd.Series(dtype=float)
@@ -3957,8 +4060,8 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 14):
     quarterly_financials    = _res(f_fin_q, pd.DataFrame(), 5.0)
     quarterly_balance_sheet = _res(f_bs_q,  pd.DataFrame(), 5.0)
     quarterly_cashflow      = _res(f_cf_q,  pd.DataFrame(), 5.0)
-    info                    = _res(f_info,  {}, 2.0 if IS_CLOUD_MODE else 4.0)
-    _sec_tuple              = _res(f_sec,   None, 5.0)
+    info                    = _res(f_info,  {}, 4.0)
+    _sec_tuple              = _res(f_sec,   None, 6.0)
     _ex.shutdown(wait=False)
 
     if history is None or history.empty:
@@ -4347,15 +4450,14 @@ def create_line_chart(series: pd.Series, title: str, y_label: str):
 
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
 def _get_risk_free_rate():
-    """Attempt to fetch the current 10-Year US Treasury yield from yfinance; fall back to 4.5%."""
+    """Fetch current 10-Year US Treasury yield via crumb-free direct Yahoo chart (cached 6h); fallback 4.5%."""
     try:
-        import yfinance as _yf
-        tnx = _yf.Ticker("^TNX")
-        hist = tnx.history(period="5d")
-        if hist is not None and not hist.empty:
-            rate = hist['Close'].iloc[-1]
-            if rate and rate > 0:
+        hist, _ = _fetch_direct_yahoo_chart("^TNX", range_str="5d")
+        if hist is not None and not hist.empty and "Close" in hist.columns:
+            rate = float(hist["Close"].dropna().iloc[-1])
+            if 0.5 < rate < 15.0:
                 return round(rate, 2)
     except Exception:
         pass
@@ -6710,7 +6812,7 @@ if st.session_state.page_selector == "Dashboard":
                 <div style="background-color: #1c2030; border: 1px solid #2a2e39; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
                     <h2 style="margin: 0; color: #ffffff; font-family: 'Outfit', 'Rubik', sans-serif;">{long_name} ({ticker_input})</h2>
                     <p style="margin: 5px 0 15px 0; color: #d1d4dc; font-size: 14px; font-family: 'Outfit', 'Rubik', sans-serif;">
-                        <strong style="color: #848e9c;">{tr('sector')}:</strong> {sector} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('industry')}:</strong> {industry} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('employees')}:</strong> {employees if isinstance(employees, int) else employees}
+                        <strong style="color: #848e9c;">{tr('sector')}:</strong> {sector} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('industry')}:</strong> {industry} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('employees')}:</strong> {f"{int(employees):,}" if isinstance(employees, (int, float)) else employees}
                     </p>
                     {website_btn_html}
                 </div>
@@ -7839,11 +7941,13 @@ if st.session_state.page_selector == "Dashboard":
                         st.info(tr("peg_ratio_indicator").format(peg_ratio=peg_ratio))
 
                     # --- Analyst Recommendation Trend (Stacked Bar Chart) ---
-                    try:
-                        ticker_obj = yf.Ticker(ticker_input)
-                        rec_df = ticker_obj.recommendations
-                    except Exception:
-                        rec_df = None
+                    rec_df = None
+                    if not IS_CLOUD_MODE:
+                        try:
+                            ticker_obj = yf.Ticker(ticker_input)
+                            rec_df = ticker_obj.recommendations
+                        except Exception:
+                            rec_df = None
 
                     if rec_df is not None and not rec_df.empty:
                         st.markdown("---")
@@ -8817,6 +8921,11 @@ if st.session_state.page_selector == "Dashboard":
                     st.subheader(get_label("Dividend History & Yield Analysis"))
 
                     divs, _cached_major_holders, _cached_insider_trans = _fetch_dividends_and_holders(ticker_input)
+                    if (divs is None or (hasattr(divs, "empty") and divs.empty)) and history is not None and not history.empty and "Dividends" in history.columns:
+                        _h_divs = pd.to_numeric(history["Dividends"], errors="coerce")
+                        _h_divs = _h_divs[_h_divs > 0]
+                        if not _h_divs.empty:
+                            divs = _h_divs
                     
                     if divs is not None and not divs.empty:
                         divs.index = pd.to_datetime(divs.index).tz_localize(None)

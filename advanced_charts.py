@@ -631,6 +631,7 @@ def create_valuation_bands_chart(
 # ==============================================================================
 
 @st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def fetch_earnings_surprise_data(ticker_symbol: str):
     """
     Fetch historical quarterly EPS Estimate vs Reported EPS and upcoming earnings date.
@@ -721,35 +722,38 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
         except Exception:
             pass
 
-    # 3. Enrich up to 12 quarters via yfinance when available
-    try:
-        tk = yf.Ticker(sym)
+    # 3. Enrich up to 12 quarters via yfinance only locally (skip in cloud mode where Yahoo blocks datacenter IPs)
+    import os as _os
+    _is_cloud = bool(_os.environ.get("RENDER") or _os.environ.get("MOATLYX_CLOUD"))
+    if not _is_cloud and len(rows) < 4:
         try:
-            ed_df = tk.get_earnings_dates(limit=24)
-            if ed_df is not None and not ed_df.empty:
-                for dt_idx, r in ed_df.iterrows():
-                    dt_naive = pd.to_datetime(dt_idx).tz_localize(None)
-                    est = pd.to_numeric(r.get("EPS Estimate"), errors="coerce")
-                    rep = pd.to_numeric(r.get("Reported EPS"), errors="coerce")
-                    if pd.isna(rep) and dt_naive >= now_ts - pd.Timedelta(days=1):
-                        if next_info["date"] is None:
-                            next_info["date"] = dt_naive.strftime("%Y-%m-%d")
-                            next_info["days_until"] = int((dt_naive.normalize() - now_ts).days)
-                            if pd.notna(est):
-                                next_info["eps_estimate"] = float(est)
-                    elif pd.notna(rep) and pd.notna(est):
-                        surp = ((rep - est) / abs(est)) * 100.0 if abs(est) > 1e-6 else 0.0
-                        rows.append({
-                            "Date": dt_naive,
-                            "Quarter": dt_naive.to_period("Q").strftime("%Y Q%q"),
-                            "EPS Estimate": float(est),
-                            "Reported EPS": float(rep),
-                            "Surprise (%)": float(surp),
-                        })
+            tk = yf.Ticker(sym)
+            try:
+                ed_df = tk.get_earnings_dates(limit=24)
+                if ed_df is not None and not ed_df.empty:
+                    for dt_idx, r in ed_df.iterrows():
+                        dt_naive = pd.to_datetime(dt_idx).tz_localize(None)
+                        est = pd.to_numeric(r.get("EPS Estimate"), errors="coerce")
+                        rep = pd.to_numeric(r.get("Reported EPS"), errors="coerce")
+                        if pd.isna(rep) and dt_naive >= now_ts - pd.Timedelta(days=1):
+                            if next_info["date"] is None:
+                                next_info["date"] = dt_naive.strftime("%Y-%m-%d")
+                                next_info["days_until"] = int((dt_naive.normalize() - now_ts).days)
+                                if pd.notna(est):
+                                    next_info["eps_estimate"] = float(est)
+                        elif pd.notna(rep) and pd.notna(est):
+                            surp = ((rep - est) / abs(est)) * 100.0 if abs(est) > 1e-6 else 0.0
+                            rows.append({
+                                "Date": dt_naive,
+                                "Quarter": dt_naive.to_period("Q").strftime("%Y Q%q"),
+                                "EPS Estimate": float(est),
+                                "Reported EPS": float(rep),
+                                "Surprise (%)": float(surp),
+                            })
+            except Exception:
+                pass
         except Exception:
             pass
-    except Exception:
-        pass
 
     if rows:
         df_out = pd.DataFrame(rows).sort_values("Date").drop_duplicates(subset=["Quarter"], keep="first").tail(12)
