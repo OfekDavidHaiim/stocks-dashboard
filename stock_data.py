@@ -3901,12 +3901,41 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
         cols = [
             "name", "description", "sector", "industry", "number_of_employees",
             "beta_5_year", "beta_1_year", "market_cap_basic", "price_earnings_ttm",
-            "dividend_yield_recent", "total_revenue_yoy_growth_ttm",
+            "dividend_yield_recent", "dividends_yield_current",
+            "dps_common_stock_prim_issue_fy", "dividend_payout_ratio_ttm",
+            "total_revenue_yoy_growth_ttm",
             "earnings_per_share_diluted_yoy_growth_ttm", "price_sales_ratio",
             "book_value_per_share_fq", "price_book_fq",
             "earnings_per_share_diluted_ttm", "total_shares_outstanding_fundamental",
             "total_debt_fq",
+            "price_target_average", "price_target_high", "price_target_low",
+            "price_target_median", "price_earnings_growth_ttm",
+            "recommendation_buy", "recommendation_hold", "recommendation_sell",
+            "recommendation_total",
         ]
+        # Normalize TradingView sector taxonomy to standard Yahoo/GICS sector names for Sector ETF matching
+        _tv_sector_map = {
+            "Technology Services": "Technology",
+            "Electronic Technology": "Technology",
+            "Finance": "Financial Services",
+            "Health Technology": "Healthcare",
+            "Health Services": "Healthcare",
+            "Retail Trade": "Consumer Cyclical",
+            "Consumer Services": "Consumer Cyclical",
+            "Consumer Durables": "Consumer Cyclical",
+            "Consumer Non-Durables": "Consumer Defensive",
+            "Energy Minerals": "Energy",
+            "Producer Manufacturing": "Industrials",
+            "Industrial Services": "Industrials",
+            "Transportation": "Industrials",
+            "Commercial Services": "Industrials",
+            "Distribution Services": "Industrials",
+            "Communications": "Communication Services",
+            "Utilities": "Utilities",
+            "Non-Energy Minerals": "Basic Materials",
+            "Process Industries": "Basic Materials",
+            "Miscellaneous": "Industrials",
+        }
         r = requests.post(
             f"https://scanner.tradingview.com/{tv_market}/scan",
             json={
@@ -3925,7 +3954,8 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                     out["longName"] = str(vals["description"])
                     out["shortName"] = str(vals["description"])
                 if vals.get("sector"):
-                    out["sector"] = str(vals["sector"])
+                    _raw_sec = str(vals["sector"])
+                    out["sector"] = _tv_sector_map.get(_raw_sec, _raw_sec)
                 if vals.get("industry"):
                     out["industry"] = str(vals["industry"])
                 if vals.get("number_of_employees") is not None:
@@ -3952,9 +3982,20 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                             out["trailingPE"] = pe_v
                     except Exception:
                         pass
-                if vals.get("dividend_yield_recent") is not None:
+                _dy_raw = vals.get("dividends_yield_current") if vals.get("dividends_yield_current") is not None else vals.get("dividend_yield_recent")
+                if _dy_raw is not None:
                     try:
-                        out["dividendYield"] = float(vals["dividend_yield_recent"]) / 100.0
+                        out["dividendYield"] = float(_dy_raw) / 100.0
+                    except Exception:
+                        pass
+                if vals.get("dps_common_stock_prim_issue_fy") is not None:
+                    try:
+                        out["dividendRate"] = float(vals["dps_common_stock_prim_issue_fy"])
+                    except Exception:
+                        pass
+                if vals.get("dividend_payout_ratio_ttm") is not None:
+                    try:
+                        out["payoutRatio"] = float(vals["dividend_payout_ratio_ttm"]) / 100.0
                     except Exception:
                         pass
                 if vals.get("total_revenue_yoy_growth_ttm") is not None:
@@ -4003,6 +4044,60 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                         out["totalDebt"] = float(vals["total_debt_fq"])
                     except Exception:
                         pass
+                # Analyst Price Targets & PEG Ratio
+                if vals.get("price_target_average") is not None:
+                    try:
+                        out["targetMeanPrice"] = float(vals["price_target_average"])
+                    except Exception:
+                        pass
+                if vals.get("price_target_high") is not None:
+                    try:
+                        out["targetHighPrice"] = float(vals["price_target_high"])
+                    except Exception:
+                        pass
+                if vals.get("price_target_low") is not None:
+                    try:
+                        out["targetLowPrice"] = float(vals["price_target_low"])
+                    except Exception:
+                        pass
+                if vals.get("price_target_median") is not None:
+                    try:
+                        out["targetMedianPrice"] = float(vals["price_target_median"])
+                    except Exception:
+                        pass
+                if vals.get("price_earnings_growth_ttm") is not None:
+                    try:
+                        peg_v = float(vals["price_earnings_growth_ttm"])
+                        if peg_v > 0:
+                            out["pegRatio"] = peg_v
+                    except Exception:
+                        pass
+                # Analyst Recommendations (Buy / Hold / Sell counts)
+                _rb = int(vals["recommendation_buy"]) if vals.get("recommendation_buy") is not None else 0
+                _rh = int(vals["recommendation_hold"]) if vals.get("recommendation_hold") is not None else 0
+                _rs = int(vals["recommendation_sell"]) if vals.get("recommendation_sell") is not None else 0
+                _rt = int(vals["recommendation_total"]) if vals.get("recommendation_total") is not None else (_rb + _rh + _rs)
+                if _rt > 0:
+                    out["numberOfAnalystOpinions"] = _rt
+                    _extra_buy = max(0, _rt - _rb - _rh - _rs)
+                    out["_tv_rec_counts"] = {
+                        "period": "0m",
+                        "strongBuy": _rb,
+                        "buy": _extra_buy,
+                        "hold": _rh,
+                        "sell": _rs,
+                        "strongSell": 0,
+                    }
+                    _buy_ratio = (_rb + _extra_buy) / _rt
+                    _sell_ratio = _rs / _rt
+                    if _buy_ratio >= 0.70:
+                        out["recommendationKey"] = "strong_buy"
+                    elif _buy_ratio >= 0.45:
+                        out["recommendationKey"] = "buy"
+                    elif _sell_ratio >= 0.45:
+                        out["recommendationKey"] = "sell"
+                    else:
+                        out["recommendationKey"] = "hold"
     except Exception:
         pass
     return out
@@ -4010,33 +4105,32 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_dividends_and_holders(ticker_symbol: str):
-    """Fetch dividends, major_holders, and insider_transactions in parallel with strict timeout cap."""
-    if IS_CLOUD_MODE:
-        # In cloud mode, dividends are extracted directly from history['Dividends'] (0ms)
-        # and slow yfinance holder scrapes are skipped so Dashboard loads in ~2-4 seconds.
-        return None, None, None
+    """Fetch major_holders and insider_transactions in parallel with strict 3s timeout cap (dividends come from history)."""
     t_obj = yf.Ticker(ticker_symbol)
     def _get(attr):
         try:
             return getattr(t_obj, attr)
         except Exception:
             return None
-    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=3)
-    f_div = _ex.submit(_get, "dividends")
+    _cap = 3.0 if IS_CLOUD_MODE else 4.0
+    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=2 if IS_CLOUD_MODE else 3)
+    f_div = None if IS_CLOUD_MODE else _ex.submit(_get, "dividends")
     f_mh  = _ex.submit(_get, "major_holders")
     f_ins = _ex.submit(_get, "insider_transactions")
-    def _wait(fut, sec=3.5):
+    def _wait(fut, sec=_cap):
+        if fut is None:
+            return None
         try:
             return fut.result(timeout=sec)
         except Exception:
             return None
-    res = (_wait(f_div, 3.5), _wait(f_mh, 3.5), _wait(f_ins, 3.5))
+    res = (_wait(f_div, _cap), _wait(f_mh, _cap), _wait(f_ins, _cap))
     _ex.shutdown(wait=False)
     return res
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 16):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 17):
 
     stock = yf.Ticker(ticker_symbol)
 
@@ -7982,6 +8076,8 @@ if st.session_state.page_selector == "Dashboard":
                             rec_df = ticker_obj.recommendations
                         except Exception:
                             rec_df = None
+                    if (rec_df is None or rec_df.empty) and isinstance(info.get("_tv_rec_counts"), dict):
+                        rec_df = pd.DataFrame([info["_tv_rec_counts"]])
 
                     if rec_df is not None and not rec_df.empty:
                         st.markdown("---")
@@ -8969,9 +9065,35 @@ if st.session_state.page_selector == "Dashboard":
                         div_rate_val = info.get('dividendRate')
                         payout_ratio_val = info.get('payoutRatio')
                         avg_5y_yield = info.get('fiveYearAvgDividendYield')
-                        
+
+                        # Auto-compute any missing dividend metrics directly from history['Dividends'] & price (0ms!)
+                        if (div_rate_val is None or pd.isna(div_rate_val)) and not divs.empty:
+                            _last_div_dt = divs.index.max()
+                            _ttm_divs = divs[divs.index > (_last_div_dt - pd.Timedelta(days=366))]
+                            if not _ttm_divs.empty:
+                                div_rate_val = float(_ttm_divs.sum())
+                        if (div_yield_val is None or pd.isna(div_yield_val)) and div_rate_val and current_price and current_price > 0:
+                            div_yield_val = float(div_rate_val) / float(current_price)
+                        if (payout_ratio_val is None or pd.isna(payout_ratio_val)) and div_rate_val:
+                            _t_eps_d = info.get('trailingEps')
+                            if _t_eps_d and not pd.isna(_t_eps_d) and float(_t_eps_d) > 0:
+                                payout_ratio_val = float(div_rate_val) / float(_t_eps_d)
+                        if (avg_5y_yield is None or pd.isna(avg_5y_yield)) and history is not None and not history.empty and 'Close' in history.columns:
+                            try:
+                                _h_idx_dt = pd.to_datetime(history.index).tz_localize(None)
+                                _px_yr = history['Close'].groupby(_h_idx_dt.year).mean()
+                                _common_yrs = sorted(set(div_annual.index).intersection(set(_px_yr.index)))[-5:]
+                                _yr_yields = [
+                                    (float(div_annual.loc[y]) / float(_px_yr.loc[y])) * 100.0
+                                    for y in _common_yrs if float(_px_yr.loc[y]) > 0
+                                ]
+                                if _yr_yields:
+                                    avg_5y_yield = float(sum(_yr_yields) / len(_yr_yields))
+                            except Exception:
+                                pass
+
                         dy_str = f"{div_yield_val * 100:.2f}%" if (div_yield_val and not pd.isna(div_yield_val)) else "N/A"
-                        dr_str = f"${div_rate_val:.2f}" if (div_rate_val and not pd.isna(div_rate_val)) else "N/A"
+                        dr_str = f"{cs()}{div_rate_val:.2f}" if (div_rate_val and not pd.isna(div_rate_val)) else "N/A"
                         pr_str = f"{payout_ratio_val * 100:.2f}%" if (payout_ratio_val and not pd.isna(payout_ratio_val)) else "N/A"
                         ay_str = f"{avg_5y_yield:.2f}%" if (avg_5y_yield and not pd.isna(avg_5y_yield)) else "N/A"
                         
