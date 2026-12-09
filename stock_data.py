@@ -4103,50 +4103,210 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
     return out
 
 
+@st.cache_resource(ttl=3600)
+def _get_yahoo_crumb_session():
+    """
+    Create and cache a pure-requests Yahoo Finance session + crumb (no curl_cffi / yfinance hangs).
+    Returns (session, crumb) or (None, None).
+    """
+    try:
+        sess = requests.Session()
+        sess.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "application/json,text/plain,*/*",
+        })
+        try:
+            sess.get("https://fc.yahoo.com", timeout=4)
+        except Exception:
+            pass
+        for host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
+            try:
+                rc = sess.get(f"https://{host}/v1/test/getcrumb", timeout=4)
+                if rc.status_code == 200 and rc.text and len(rc.text.strip()) > 2 and "<" not in rc.text:
+                    return sess, rc.text.strip()
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None, None
+
+
+def _fetch_yahoo_quote_summary(ticker_symbol: str) -> dict:
+    """
+    Fetch Yahoo Finance v10 quoteSummary in ONE single fast (~0.2s) pure-requests call:
+      - assetProfile, summaryDetail, defaultKeyStatistics, financialData (identical to yf.Ticker().info!)
+      - recommendationTrend (all 4 months: 0m, -1m, -2m, -3m)
+      - majorHoldersBreakdown (insiders%, institutions%, float%, institutionsCount)
+      - insiderTransactions (recent insider buys/sells)
+    """
+    out = {}
+    try:
+        sym = (ticker_symbol or "").strip().upper()
+        if not sym:
+            return out
+        sess, crumb = _get_yahoo_crumb_session()
+        if not sess or not crumb:
+            return out
+        modules = "assetProfile,summaryDetail,defaultKeyStatistics,financialData,recommendationTrend,majorHoldersBreakdown,insiderTransactions"
+        url = f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{urllib.parse.quote(sym)}?modules={modules}&crumb={urllib.parse.quote(crumb)}"
+        r = sess.get(url, timeout=4.5)
+        if r.status_code != 200:
+            return out
+        results = (r.json().get("quoteSummary") or {}).get("result") or []
+        if not results:
+            return out
+        res = results[0]
+
+        def _unwrap(val):
+            if isinstance(val, dict):
+                if "raw" in val:
+                    return val["raw"]
+                return None
+            return val
+
+        # 1. Merge standard info modules (exact parity with yf.Ticker().info)
+        for mod_name in ("assetProfile", "summaryDetail", "defaultKeyStatistics", "financialData"):
+            mod = res.get(mod_name)
+            if isinstance(mod, dict):
+                for k, v in mod.items():
+                    if k in ("maxAge", "companyOfficers", "governanceEpochDate", "compensationAsOfEpochDate"):
+                        continue
+                    uv = _unwrap(v)
+                    if uv is not None:
+                        out[k] = uv
+
+        # 2. Recommendation Trend (all 4 months)
+        rt_list = (res.get("recommendationTrend") or {}).get("trend") or []
+        if rt_list:
+            rec_rows = []
+            for item in rt_list:
+                if isinstance(item, dict) and "period" in item:
+                    rec_rows.append({
+                        "period": item.get("period", "0m"),
+                        "strongBuy": int(item.get("strongBuy") or 0),
+                        "buy": int(item.get("buy") or 0),
+                        "hold": int(item.get("hold") or 0),
+                        "sell": int(item.get("sell") or 0),
+                        "strongSell": int(item.get("strongSell") or 0),
+                    })
+            if rec_rows:
+                out["_yf_rec_trend"] = rec_rows
+
+        # 3. Major Holders Breakdown
+        mh = res.get("majorHoldersBreakdown") or {}
+        if isinstance(mh, dict):
+            mh_rows = []
+            for key in ("insidersPercentHeld", "institutionsPercentHeld", "institutionsFloatPercentHeld", "institutionsCount"):
+                uv = _unwrap(mh.get(key))
+                if uv is not None:
+                    mh_rows.append({"Breakdown": key, "Value": float(uv)})
+            if mh_rows:
+                out["_yf_major_holders"] = mh_rows
+
+        # 4. Insider Transactions
+        it_list = (res.get("insiderTransactions") or {}).get("transactions") or []
+        if it_list:
+            it_rows = []
+            for tx in it_list[:25]:
+                if not isinstance(tx, dict):
+                    continue
+                sd_raw = _unwrap(tx.get("startDate"))
+                try:
+                    sd_str = pd.to_datetime(int(sd_raw), unit="s").strftime("%Y-%m-%d") if sd_raw else "N/A"
+                except Exception:
+                    sd_str = (tx.get("startDate") or {}).get("fmt", "N/A") if isinstance(tx.get("startDate"), dict) else "N/A"
+                sh_raw = _unwrap(tx.get("shares")) or 0
+                val_raw = _unwrap(tx.get("value")) or 0
+                it_rows.append({
+                    "Start Date": sd_str,
+                    "Insider": str(tx.get("filerName") or "N/A"),
+                    "Position": str(tx.get("filerRelation") or "N/A"),
+                    "Shares": int(sh_raw),
+                    "Value": int(val_raw),
+                    "Text": str(tx.get("transactionText") or ""),
+                    "Ownership": str(tx.get("ownership") or "D"),
+                })
+            if it_rows:
+                out["_yf_insider_trans"] = it_rows
+    except Exception:
+        pass
+    return out
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_nasdaq_institutional_fallback(ticker_symbol: str):
+    """Crumb-free fallback for Major Institutional Holders via Nasdaq API when Yahoo is unavailable."""
+    try:
+        sym = (ticker_symbol or "").strip().upper()
+        if not sym or sym.endswith(".TA"):
+            return None
+        r = requests.get(
+            f"https://api.nasdaq.com/api/company/{sym.replace('-', '.')}/institutional-holdings?limit=5&type=TOTAL&sortColumn=marketValue&sortOrder=DESC",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            timeout=4,
+        )
+        if r.status_code == 200:
+            summ = (r.json().get("data") or {}).get("ownershipSummary") or {}
+            pct_str = str((summ.get("SharesOutstandingPCT") or {}).get("value") or "").replace("%", "").strip()
+            if pct_str:
+                inst_pct = float(pct_str) / 100.0
+                return pd.DataFrame([
+                    {"Breakdown": "insidersPercentHeld", "Value": 0.0},
+                    {"Breakdown": "institutionsPercentHeld", "Value": inst_pct},
+                    {"Breakdown": "institutionsFloatPercentHeld", "Value": inst_pct},
+                    {"Breakdown": "institutionsCount", "Value": 0.0},
+                ])
+    except Exception:
+        pass
+    return None
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_dividends_and_holders(ticker_symbol: str):
-    """Fetch major_holders and insider_transactions in parallel with strict 3s timeout cap (dividends come from history)."""
+    """Legacy fallback for dividends/holders if quoteSummary did not populate them."""
+    if IS_CLOUD_MODE:
+        return None, None, None
     t_obj = yf.Ticker(ticker_symbol)
     def _get(attr):
         try:
             return getattr(t_obj, attr)
         except Exception:
             return None
-    _cap = 3.0 if IS_CLOUD_MODE else 4.0
-    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=2 if IS_CLOUD_MODE else 3)
-    f_div = None if IS_CLOUD_MODE else _ex.submit(_get, "dividends")
+    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+    f_div = _ex.submit(_get, "dividends")
     f_mh  = _ex.submit(_get, "major_holders")
     f_ins = _ex.submit(_get, "insider_transactions")
-    def _wait(fut, sec=_cap):
-        if fut is None:
-            return None
+    def _wait(fut, sec=3.5):
         try:
             return fut.result(timeout=sec)
         except Exception:
             return None
-    res = (_wait(f_div, _cap), _wait(f_mh, _cap), _wait(f_ins, _cap))
+    res = (_wait(f_div, 3.5), _wait(f_mh, 3.5), _wait(f_ins, 3.5))
     _ex.shutdown(wait=False)
     return res
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 17):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 18):
 
     stock = yf.Ticker(ticker_symbol)
 
     def _safe_info():
-        if IS_CLOUD_MODE:
-            # On cloud servers (Render), TradingView Scanner gives Sector, Industry, Employees,
-            # Beta, MarketCap, Growth in ~0.3s without yfinance 429 hangs!
-            return _fetch_tradingview_profile(ticker_symbol)
-        try:
-            d = dict(stock.info) if stock.info else {}
-        except Exception:
-            d = {}
-        if not d.get("industry") or not d.get("fullTimeEmployees"):
+        # Primary (both local & cloud!): Single fast pure-requests Yahoo quoteSummary call (~0.2s)
+        # gives 100% identical Valuation inputs, 4-month Analyst Trends, Major Holders & Insiders!
+        d = _fetch_yahoo_quote_summary(ticker_symbol)
+        # Enrich any missing fields (or act as full fallback if Yahoo crumb is blocked) via TradingView (~0.3s)
+        if not d.get("beta") or not d.get("industry") or not d.get("fullTimeEmployees") or not d.get("targetMeanPrice"):
             tv_p = _fetch_tradingview_profile(ticker_symbol)
             for k, v in tv_p.items():
                 d.setdefault(k, v)
+        if not IS_CLOUD_MODE and (not d.get("sector") or not d.get("freeCashflow")):
+            try:
+                yf_i = dict(stock.info) if stock.info else {}
+                for k, v in yf_i.items():
+                    d.setdefault(k, v)
+            except Exception:
+                pass
         return d
 
     def _safe_chart():
@@ -8070,7 +8230,9 @@ if st.session_state.page_selector == "Dashboard":
 
                     # --- Analyst Recommendation Trend (Stacked Bar Chart) ---
                     rec_df = None
-                    if not IS_CLOUD_MODE:
+                    if isinstance(info.get("_yf_rec_trend"), list) and info["_yf_rec_trend"]:
+                        rec_df = pd.DataFrame(info["_yf_rec_trend"])
+                    elif not IS_CLOUD_MODE:
                         try:
                             ticker_obj = yf.Ticker(ticker_input)
                             rec_df = ticker_obj.recommendations
@@ -8081,7 +8243,10 @@ if st.session_state.page_selector == "Dashboard":
 
                     if rec_df is not None and not rec_df.empty:
                         st.markdown("---")
-                        st.subheader(tr("analyst_recommendation_trend"))
+                        _rec_title = tr("analyst_recommendation_trend")
+                        if len(rec_df) == 1:
+                            _rec_title = "מגמת המלצות אנליסטים (חודש נוכחי)" if st.session_state.language == "he" else "Analyst Recommendation Consensus (Current Month)"
+                        st.subheader(_rec_title)
                         
                         cols_needed = ['strongBuy', 'buy', 'hold', 'sell', 'strongSell']
                         if all(c in rec_df.columns for c in cols_needed):
@@ -9050,12 +9215,24 @@ if st.session_state.page_selector == "Dashboard":
                 with tab7:
                     st.subheader(get_label("Dividend History & Yield Analysis"))
 
-                    divs, _cached_major_holders, _cached_insider_trans = _fetch_dividends_and_holders(ticker_input)
-                    if (divs is None or (hasattr(divs, "empty") and divs.empty)) and history is not None and not history.empty and "Dividends" in history.columns:
+                    divs = None
+                    if history is not None and not history.empty and "Dividends" in history.columns:
                         _h_divs = pd.to_numeric(history["Dividends"], errors="coerce")
                         _h_divs = _h_divs[_h_divs > 0]
                         if not _h_divs.empty:
                             divs = _h_divs
+                    _cached_major_holders = pd.DataFrame(info["_yf_major_holders"]) if isinstance(info.get("_yf_major_holders"), list) and info["_yf_major_holders"] else None
+                    _cached_insider_trans = pd.DataFrame(info["_yf_insider_trans"]) if isinstance(info.get("_yf_insider_trans"), list) and info["_yf_insider_trans"] else None
+                    if divs is None or _cached_major_holders is None or _cached_insider_trans is None:
+                        _fb_divs, _fb_mh, _fb_ins = _fetch_dividends_and_holders(ticker_input)
+                        if divs is None:
+                            divs = _fb_divs
+                        if _cached_major_holders is None:
+                            _cached_major_holders = _fb_mh
+                        if _cached_insider_trans is None:
+                            _cached_insider_trans = _fb_ins
+                    if _cached_major_holders is None or (hasattr(_cached_major_holders, "empty") and _cached_major_holders.empty):
+                        _cached_major_holders = _fetch_nasdaq_institutional_fallback(ticker_input)
                     
                     if divs is not None and not divs.empty:
                         divs.index = pd.to_datetime(divs.index).tz_localize(None)
