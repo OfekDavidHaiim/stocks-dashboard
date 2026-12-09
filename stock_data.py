@@ -3900,9 +3900,12 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
         tv_sym = sym[:-3] if sym.endswith(".TA") else sym.replace("-", ".")
         cols = [
             "name", "description", "sector", "industry", "number_of_employees",
-            "beta_1_year", "market_cap_basic", "price_earnings_ttm",
+            "beta_5_year", "beta_1_year", "market_cap_basic", "price_earnings_ttm",
             "dividend_yield_recent", "total_revenue_yoy_growth_ttm",
             "earnings_per_share_diluted_yoy_growth_ttm", "price_sales_ratio",
+            "book_value_per_share_fq", "price_book_fq",
+            "earnings_per_share_diluted_ttm", "total_shares_outstanding_fundamental",
+            "total_debt_fq",
         ]
         r = requests.post(
             f"https://scanner.tradingview.com/{tv_market}/scan",
@@ -3930,9 +3933,11 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                         out["fullTimeEmployees"] = int(float(vals["number_of_employees"]))
                     except Exception:
                         pass
-                if vals.get("beta_1_year") is not None:
+                # Prefer 5-year Beta (matches Yahoo Finance standard) before falling back to 1-year Beta
+                _b_raw = vals.get("beta_5_year") if vals.get("beta_5_year") is not None else vals.get("beta_1_year")
+                if _b_raw is not None:
                     try:
-                        out["beta"] = float(vals["beta_1_year"])
+                        out["beta"] = float(_b_raw)
                     except Exception:
                         pass
                 if vals.get("market_cap_basic") is not None:
@@ -3969,6 +3974,35 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                             out["priceToSalesTrailing12Months"] = ps_v
                     except Exception:
                         pass
+                if vals.get("book_value_per_share_fq") is not None:
+                    try:
+                        out["bookValue"] = float(vals["book_value_per_share_fq"])
+                    except Exception:
+                        pass
+                if vals.get("price_book_fq") is not None:
+                    try:
+                        pb_v = float(vals["price_book_fq"])
+                        if pb_v > 0:
+                            out["priceToBook"] = pb_v
+                    except Exception:
+                        pass
+                if vals.get("earnings_per_share_diluted_ttm") is not None:
+                    try:
+                        out["trailingEps"] = float(vals["earnings_per_share_diluted_ttm"])
+                    except Exception:
+                        pass
+                if vals.get("total_shares_outstanding_fundamental") is not None:
+                    try:
+                        sh_v = float(vals["total_shares_outstanding_fundamental"])
+                        if sh_v > 0:
+                            out["sharesOutstanding"] = sh_v
+                    except Exception:
+                        pass
+                if vals.get("total_debt_fq") is not None:
+                    try:
+                        out["totalDebt"] = float(vals["total_debt_fq"])
+                    except Exception:
+                        pass
     except Exception:
         pass
     return out
@@ -4002,7 +4036,7 @@ def _fetch_dividends_and_holders(ticker_symbol: str):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 15):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 16):
 
     stock = yf.Ticker(ticker_symbol)
 
