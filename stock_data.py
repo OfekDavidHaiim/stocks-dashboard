@@ -30,6 +30,7 @@ from portfolio_xray import render_portfolio_xray
 from screener_v2 import render_screener_v2_hub
 from market_pulse import render_market_pulse_page
 
+IS_CLOUD_MODE = bool(os.environ.get("RENDER") or os.environ.get("MOATLYX_CLOUD"))
 WATCHLISTS_FILE = "watchlists.json"
 
 def load_watchlists():
@@ -38,7 +39,7 @@ def load_watchlists():
         "Semiconductors": [{"title": "General", "tickers": ['NVDA', 'AMD', 'TSM', 'ASML', 'AVGO', 'INTC']}],
         "Finance": [{"title": "General", "tickers": ['JPM', 'BAC', 'MS', 'GS', 'V', 'MA']}]
     }
-    if not os.path.exists(WATCHLISTS_FILE):
+    if IS_CLOUD_MODE or not os.path.exists(WATCHLISTS_FILE):
         return default_watchlists
     try:
         with open(WATCHLISTS_FILE, "r", encoding="utf-8") as f:
@@ -76,6 +77,8 @@ def load_watchlists():
         return default_watchlists
 
 def save_watchlists(watchlists_dict):
+    if IS_CLOUD_MODE:
+        return
     try:
         with open(WATCHLISTS_FILE, "w", encoding="utf-8") as f:
             json.dump(watchlists_dict, f, ensure_ascii=False, indent=4)
@@ -87,6 +90,14 @@ def save_watchlists(watchlists_dict):
 PORTFOLIO_FILE = "portfolio.json"
 
 def load_portfolio():
+    if IS_CLOUD_MODE:
+        return {
+            "My Portfolio": [
+                {"id": "demo_1", "symbol": "MSFT", "currency": "USD", "buys": [{"p": 385.0, "q": 10.0}], "sells": [], "currentPrice": 420.0, "prevClosePrice": 420.0, "locked": False},
+                {"id": "demo_2", "symbol": "NVDA", "currency": "USD", "buys": [{"p": 110.0, "q": 30.0}], "sells": [], "currentPrice": 135.0, "prevClosePrice": 135.0, "locked": False},
+                {"id": "demo_3", "symbol": "V", "currency": "USD", "buys": [{"p": 275.0, "q": 12.0}], "sells": [], "currentPrice": 310.0, "prevClosePrice": 310.0, "locked": False},
+            ]
+        }
     default_portfolio = {
         "Discount": [
             {
@@ -145,6 +156,8 @@ def load_portfolio():
         return default_portfolio
 
 def save_portfolio(portfolio_data):
+    if IS_CLOUD_MODE:
+        return
     try:
         with open(PORTFOLIO_FILE, "w", encoding="utf-8") as f:
             json.dump(portfolio_data, f, ensure_ascii=False, indent=4)
@@ -6389,6 +6402,23 @@ except ValueError:
     page_index = 0
 selected_page = st.sidebar.radio(tr("select_view"), pages, index=page_index, format_func=page_format_func)
 st.session_state.page_selector = selected_page
+
+# Sidebar subtle footer & legal disclaimer
+_disc_txt = (
+    "למטרות מחקר ומידע בלבד · אינו מהווה ייעוץ השקעות"
+    if st.session_state.language == "he"
+    else "For research & educational purposes only · Not financial advice"
+)
+st.sidebar.markdown(
+    f"""
+    <div style="margin-top: 24px; padding-top: 12px; border-top: 1px solid rgba(148,163,184,0.14);
+                font-size: 10.5px; color: #64748b; line-height: 1.45;">
+        <b style="color:#94a3b8;">Moatlyx</b> · moatlyx.com<br/>
+        {_disc_txt}
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 # Render top ticker tape
 render_ticker_tape()

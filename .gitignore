@@ -40,7 +40,6 @@ Active_Resources/
 
 # Streamlit
 .streamlit/secrets.toml
-.streamlit/config.toml
 
 # Operating System Files
 desktop.ini
@@ -48,4 +47,4 @@ Thumbs.db
 .DS_Store
 
 # App Data / Local Cache Files
-screener_cache.json
+# (screener_cache.json is tracked so the Screener loads instantly on cloud deploy)
