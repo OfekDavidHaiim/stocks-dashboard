@@ -4900,8 +4900,8 @@ def create_valuation_chart(valuations, current_price, years=5):
         else:
             bar_colors.append('#D9483B')  # Coral red
 
-    # Append the 10th summary bar at the bottom: Average Intrinsic Value (Site Valuation)
-    avg_label = "הערכת שווי של האתר (ממוצע)" if is_he else "Site Valuation™ (Average)"
+    # Append the 10th summary bar at the bottom: Average Intrinsic Value (Moatlyx Value)
+    avg_label = "Moatlyx Value (ממוצע)" if is_he else "Moatlyx Value (Average)"
     all_names = names + [f"<b>{avg_label}</b>"]
     all_values = intrinsic_values + [avg_intrinsic]
     avg_bar_color = '#84BE82' if avg_intrinsic >= current_price else '#F59E0B'
@@ -4939,8 +4939,8 @@ def create_valuation_chart(valuations, current_price, years=5):
         annotation_font=dict(color="#E2E8F0", size=12, family="Outfit, Rubik, Arial")
     )
 
-    # Vertical dashed line 2: Site Average Valuation
-    avg_line_lbl = f"הערכת שווי של האתר: {sym}{avg_intrinsic:,.2f}" if is_he else f"Site Valuation™: {sym}{avg_intrinsic:,.2f}"
+    # Vertical dashed line 2: Moatlyx Value Average
+    avg_line_lbl = f"Moatlyx Value: {sym}{avg_intrinsic:,.2f}"
     fig.add_vline(
         x=avg_intrinsic,
         line_dash="dash",
@@ -5016,7 +5016,7 @@ def create_future_valuation_chart(valuations, current_price, years=5):
         else:
             bar_colors.append('#D9483B')  # Coral red
 
-    avg_label = f"מחיר יעד ממוצע לעוד {years} שנים (האתר)" if is_he else f"Site {years}Y Target™ (Average)"
+    avg_label = f"Moatlyx יעד ל-{years} שנים (ממוצע)" if is_he else f"Moatlyx {years}Y Target (Average)"
     all_names = names + [f"<b>{avg_label}</b>"]
     all_values = future_values + [avg_future]
     avg_bar_color = '#34D399' if avg_future >= current_price else '#F59E0B'
@@ -5057,8 +5057,8 @@ def create_future_valuation_chart(valuations, current_price, years=5):
         annotation_font=dict(color="#E2E8F0", size=12, family="Outfit, Rubik, Arial")
     )
 
-    # Vertical dashed line 2: Site 5-Year Average Target Price
-    avg_line_lbl = f"יעד ממוצע לעוד {years} שנים: {sym}{avg_future:,.2f}" if is_he else f"Avg {years}Y Target: {sym}{avg_future:,.2f}"
+    # Vertical dashed line 2: Moatlyx 5-Year Average Target Price
+    avg_line_lbl = f"Moatlyx יעד ל-{years} שנים: {sym}{avg_future:,.2f}" if is_he else f"Moatlyx {years}Y Target: {sym}{avg_future:,.2f}"
     fig.add_vline(
         x=avg_future,
         line_dash="dash",
@@ -6315,10 +6315,57 @@ def load_screener_cache():
     return None
 
 
-st.set_page_config(page_title="Comprehensive Stock Dashboard", layout="wide")
+def _get_moatlyx_asset_path(filename: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", filename)
 
 
-# --- Sidebar Navigation ---
+@st.cache_data(show_spinner=False)
+def _load_moatlyx_asset_b64(filename: str) -> str:
+    import base64 as _b64
+    path = _get_moatlyx_asset_path(filename)
+    if os.path.exists(path):
+        try:
+            with open(path, "rb") as _f:
+                return _b64.b64encode(_f.read()).decode("ascii")
+        except Exception:
+            return ""
+    return ""
+
+
+_moatlyx_icon_path = _get_moatlyx_asset_path("moatlyx_icon.png")
+st.set_page_config(
+    page_title="Moatlyx — Institutional Stock Analytics",
+    page_icon=_moatlyx_icon_path if os.path.exists(_moatlyx_icon_path) else "🏰",
+    layout="wide",
+)
+
+
+# --- Sidebar Brand Header & Navigation ---
+_sidebar_logo_b64 = _load_moatlyx_asset_b64("moatlyx_logo.png")
+if _sidebar_logo_b64:
+    st.sidebar.markdown(
+        f"""
+        <div style="
+            background: linear-gradient(145deg, #131722 0%, #1a2033 100%);
+            border: 1px solid rgba(41, 98, 255, 0.32);
+            border-radius: 14px;
+            padding: 14px 12px 10px 12px;
+            margin-bottom: 14px;
+            text-align: center;
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+        ">
+            <img src="data:image/png;base64,{_sidebar_logo_b64}" alt="Moatlyx"
+                 style="width: 124px; height: 124px; border-radius: 12px; object-fit: cover; display: block; margin: 0 auto 6px auto;" />
+            <div style="font-size: 11px; color: #94a3b8; letter-spacing: 0.7px; font-weight: 600; text-transform: uppercase;">
+                See the Moat. Own the Value.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+else:
+    st.sidebar.markdown("### 🏰 **Moatlyx**")
+
 st.sidebar.title(tr("navigation"))
 pages = ["Market Pulse", "Dashboard", "Compare", "Watchlist", "Portfolio", "Screener"]
 page_format_func = lambda x: (
@@ -6343,7 +6390,20 @@ render_ticker_tape()
 # PAGE 1: DASHBOARD
 # ==========================================
 if st.session_state.page_selector == "Dashboard":
-    st.title(tr("page_title"))
+    _hdr_icon_b64 = _load_moatlyx_asset_b64("moatlyx_icon.png")
+    if _hdr_icon_b64:
+        st.markdown(
+            f"""
+            <div style="display:flex;align-items:center;gap:14px;margin-bottom:6px;">
+                <img src="data:image/png;base64,{_hdr_icon_b64}" alt="Moatlyx"
+                     style="width:44px;height:44px;border-radius:10px;border:1px solid rgba(41,98,255,0.4);" />
+                <h1 style="margin:0;padding:0;font-size:2.1rem;font-weight:800;line-height:1.15;">{tr("page_title")}</h1>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        st.title(tr("page_title"))
 
     ticker_input = st.text_input(tr("ticker_input_placeholder"),
                                  st.session_state.selected_ticker).upper().strip()
@@ -6666,9 +6726,9 @@ if st.session_state.page_selector == "Dashboard":
                             currency_sym=cs(), lang=st.session_state.language
                         )
                         st.download_button(
-                            label="📄 " + ("הורד דו״ח אנליסט מוסדי (HTML — ניתן להדפיס ל-PDF)" if is_rtl else "Download Institutional Investment Memo (HTML / Print-to-PDF)"),
+                            label="📄 " + ("הורד דו״ח אנליסט Moatlyx (HTML — ניתן להדפיס ל-PDF)" if is_rtl else "Download Moatlyx Investment Memo (HTML / Print-to-PDF)"),
                             data=_memo_html.encode("utf-8"),
-                            file_name=f"{ticker_input}_Investment_Memo.html",
+                            file_name=f"Moatlyx_{ticker_input}_Investment_Memo.html",
                             mime="text/html",
                             key=f"btn_dl_memo_{ticker_input}",
                             use_container_width=True,
@@ -7791,9 +7851,9 @@ if st.session_state.page_selector == "Dashboard":
                         # Main consensus metrics
                         upside_5y_pct = ((simple_fp - current_price) / current_price) * 100 if current_price > 0 else 0.0
                         mc1, mc2, mc3, mc4, mc5, mc6 = st.columns(6)
-                        site_val_lbl = "💎 הערכת שווי היום (ממוצע)" if is_he_tab4 else "💎 Site Valuation™ (Today)"
+                        site_val_lbl = "💎 Moatlyx Value (היום)" if is_he_tab4 else "💎 Moatlyx Value (Today)"
                         mc1.metric(site_val_lbl, f"{_val_trade_sym}{simple_iv:,.2f}", f"{upside_pct:+.1f}%")
-                        target_5y_lbl = f"🚀 יעד לעוד {val_years} שנים (ממוצע)" if is_he_tab4 else f"🚀 {val_years}-Year Target (Avg)"
+                        target_5y_lbl = f"🚀 Moatlyx יעד ל-{val_years} שנים" if is_he_tab4 else f"🚀 Moatlyx {val_years}Y Target"
                         mc2.metric(target_5y_lbl, f"{_val_trade_sym}{simple_fp:,.2f}", f"{upside_5y_pct:+.1f}%")
                         mc3.metric(tr("current_market_price"), f"{_val_trade_sym}{current_price:,.2f}")
                         if simple_iv > current_price:
@@ -7872,9 +7932,9 @@ if st.session_state.page_selector == "Dashboard":
                                 row_dict[f"{val_years}Y Target"] = f"{_val_trade_sym}{fv:,.2f}"
                                 row_dict["Verdict"] = verdict
                                 model_rows.append(row_dict)
-                            # Add Average (Site Valuation) summary row
+                            # Add Average (Moatlyx Value) summary row
                             avg_upside_iv = ((simple_iv - current_price) / current_price * 100) if current_price > 0 else 0
-                            avg_row_name = "⭐ הערכת שווי של האתר (ממוצע)" if is_he_tab4 else "⭐ Site Valuation™ (Average)"
+                            avg_row_name = "⭐ Moatlyx Value (ממוצע)" if is_he_tab4 else "⭐ Moatlyx Value (Average)"
                             avg_row = {"Model": avg_row_name}
                             if _val_fin_curr != _val_trade_curr:
                                 _avg_iv_fin_tbl = sum(v.get('intrinsic_value_fin', v['intrinsic_value']) for v in val_models.values()) / len(val_models)

@@ -530,7 +530,23 @@ def generate_investment_memo_html(
     roic_str = f"{r_obj['roic']:.1f}%" if r_obj["roic"] is not None else "N/A"
     z_str = f"{z_obj['score']:.2f}" if z_obj["score"] is not None else "N/A"
 
-    doc_title = f"דו״ח מחקר אנליסט — {name} ({ticker_symbol})" if is_he else f"Institutional Equity Research Memo — {name} ({ticker_symbol})"
+    doc_title = f"Moatlyx — דו״ח מחקר אנליסט | {name} ({ticker_symbol})" if is_he else f"Moatlyx — Equity Research Investment Memo | {name} ({ticker_symbol})"
+
+    # Embed Moatlyx logo as inline base64 data URI if available
+    logo_img_html = ""
+    try:
+        import os as _os, base64 as _b64
+        _logo_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "assets", "moatlyx_logo.png")
+        if _os.path.exists(_logo_path):
+            with open(_logo_path, "rb") as _lf:
+                _logo_b64 = _b64.b64encode(_lf.read()).decode("ascii")
+            logo_img_html = (
+                f'<img src="data:image/png;base64,{_logo_b64}" alt="Moatlyx" '
+                f'style="width:58px;height:58px;border-radius:10px;object-fit:cover;'
+                f'border:1px solid #cbd5e1;box-shadow:0 2px 8px rgba(15,23,42,0.12);" />'
+            )
+    except Exception:
+        logo_img_html = ""
 
     return f"""<!DOCTYPE html>
 <html lang="{'he' if is_he else 'en'}" dir="{direction}">
@@ -559,10 +575,13 @@ def generate_investment_memo_html(
 <body>
 <div class="container">
   <div class="header">
-    <div>
-      <div style="font-size:12px;color:#64748b;font-weight:700;">EQUITY RESEARCH INVESTMENT MEMO · {today_str}</div>
-      <h1 style="margin:4px 0;font-size:26px;">{name} ({html.escape(ticker_symbol)})</h1>
-      <div style="font-size:13px;color:#475569;">{sector} &nbsp;|&nbsp; {industry} &nbsp;|&nbsp; Market Cap: <b>{mcap_str}</b></div>
+    <div style="display:flex;align-items:center;gap:14px;">
+      {logo_img_html}
+      <div>
+        <div style="font-size:12px;color:#2962ff;font-weight:800;letter-spacing:0.6px;">MOATLYX EQUITY RESEARCH · INVESTMENT MEMO · {today_str}</div>
+        <h1 style="margin:4px 0;font-size:26px;">{name} ({html.escape(ticker_symbol)})</h1>
+        <div style="font-size:13px;color:#475569;">{sector} &nbsp;|&nbsp; {industry} &nbsp;|&nbsp; Market Cap: <b>{mcap_str}</b></div>
+      </div>
     </div>
     <div class="badge">
       <div style="font-size:11px;opacity:0.9;">MASTER SCORE</div>
@@ -573,7 +592,7 @@ def generate_investment_memo_html(
 
   <div class="grid">
     <div class="card"><h4>{'מחיר נוכחי' if is_he else 'Current Price'}</h4><div class="val">{currency_sym}{price:,.2f}</div></div>
-    <div class="card"><h4>{'שווי קונצנזוס (9 מודלים)' if is_he else '9-Model Fair Value'}</h4><div class="val">{avg_iv_str} <span style="font-size:13px;">({mos_str})</span></div></div>
+    <div class="card"><h4>{'Moatlyx Value (9 מודלים)' if is_he else 'Moatlyx Value (9-Model)'}</h4><div class="val">{avg_iv_str} <span style="font-size:13px;">({mos_str})</span></div></div>
     <div class="card"><h4>Piotroski F-Score</h4><div class="val" style="color:{p_obj['color']};">{p_obj['score']}/{p_obj['applicable'] or 9}</div></div>
     <div class="card"><h4>ROIC vs WACC / Altman Z</h4><div class="val" style="color:{r_obj['color']};">{roic_str} / Z={z_str}</div></div>
   </div>
@@ -601,7 +620,7 @@ def generate_investment_memo_html(
     <tbody>{f_rows_html}</tbody>
   </table>
 
-  <div class="footer">Generated automatically by Stocks Dashboard Quant Engine · For educational & analytical purposes only (Not financial advice).</div>
+  <div class="footer">Generated automatically by <b>Moatlyx</b> Quant Engine · See the Moat. Own the Value. · For educational &amp; analytical purposes only (Not financial advice).</div>
 </div>
 </body>
 </html>"""
