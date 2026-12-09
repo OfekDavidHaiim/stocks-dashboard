@@ -483,6 +483,55 @@ if "country" not in st.session_state:
 if "currency_symbol" not in st.session_state:
     st.session_state.currency_symbol = "$"
 
+def _get_moatlyx_asset_path(filename: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", filename)
+
+
+@st.cache_data(show_spinner=False)
+def _load_moatlyx_asset_b64(filename: str) -> str:
+    import base64 as _b64
+    path = _get_moatlyx_asset_path(filename)
+    if os.path.exists(path):
+        try:
+            with open(path, "rb") as _f:
+                return _b64.b64encode(_f.read()).decode("ascii")
+        except Exception:
+            return ""
+    return ""
+
+
+# --- Sidebar Top Brand Header (above Country selector) ---
+_sidebar_icon_b64 = _load_moatlyx_asset_b64("moatlyx_icon.png")
+if _sidebar_icon_b64:
+    st.sidebar.markdown(
+        f"""
+        <div dir="ltr" style="
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 4px 2px 14px 2px;
+            margin-top: -18px;
+            margin-bottom: 14px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+        ">
+            <img src="data:image/png;base64,{_sidebar_icon_b64}" alt="Moatlyx"
+                 style="width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex-shrink: 0;
+                        border: 1px solid rgba(41, 98, 255, 0.35); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);" />
+            <div style="display: flex; flex-direction: column; justify-content: center; text-align: left;">
+                <div style="font-family: 'Outfit', sans-serif; font-size: 19px; font-weight: 800; color: #f8fafc; letter-spacing: 1.6px; line-height: 1.15;">
+                    MOATLYX
+                </div>
+                <div style="font-family: 'Outfit', sans-serif; font-size: 9.5px; font-weight: 600; color: #94a3b8; letter-spacing: 0.7px; text-transform: uppercase; margin-top: 3px; line-height: 1.25;">
+                    SEE THE MOAT. OWN THE VALUE.
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+else:
+    st.sidebar.markdown("### 🏰 **MOATLYX**\n*SEE THE MOAT. OWN THE VALUE.*")
+
 country_options = [tr("usa"), tr("israel")]
 country_index = 0 if st.session_state.country == "USA" else 1
 selected_country_label = st.sidebar.selectbox(tr("select_country"), country_options, index=country_index)
@@ -6315,23 +6364,6 @@ def load_screener_cache():
     return None
 
 
-def _get_moatlyx_asset_path(filename: str) -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", filename)
-
-
-@st.cache_data(show_spinner=False)
-def _load_moatlyx_asset_b64(filename: str) -> str:
-    import base64 as _b64
-    path = _get_moatlyx_asset_path(filename)
-    if os.path.exists(path):
-        try:
-            with open(path, "rb") as _f:
-                return _b64.b64encode(_f.read()).decode("ascii")
-        except Exception:
-            return ""
-    return ""
-
-
 _moatlyx_icon_path = _get_moatlyx_asset_path("moatlyx_icon.png")
 st.set_page_config(
     page_title="Moatlyx — Institutional Stock Analytics",
@@ -6340,32 +6372,7 @@ st.set_page_config(
 )
 
 
-# --- Sidebar Brand Header & Navigation ---
-_sidebar_logo_b64 = _load_moatlyx_asset_b64("moatlyx_logo.png")
-if _sidebar_logo_b64:
-    st.sidebar.markdown(
-        f"""
-        <div style="
-            background: linear-gradient(145deg, #131722 0%, #1a2033 100%);
-            border: 1px solid rgba(41, 98, 255, 0.32);
-            border-radius: 14px;
-            padding: 14px 12px 10px 12px;
-            margin-bottom: 14px;
-            text-align: center;
-            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-        ">
-            <img src="data:image/png;base64,{_sidebar_logo_b64}" alt="Moatlyx"
-                 style="width: 124px; height: 124px; border-radius: 12px; object-fit: cover; display: block; margin: 0 auto 6px auto;" />
-            <div style="font-size: 11px; color: #94a3b8; letter-spacing: 0.7px; font-weight: 600; text-transform: uppercase;">
-                See the Moat. Own the Value.
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-else:
-    st.sidebar.markdown("### 🏰 **Moatlyx**")
-
+# --- Sidebar Navigation ---
 st.sidebar.title(tr("navigation"))
 pages = ["Market Pulse", "Dashboard", "Compare", "Watchlist", "Portfolio", "Screener"]
 page_format_func = lambda x: (
