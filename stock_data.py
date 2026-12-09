@@ -3907,7 +3907,8 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
             "earnings_per_share_diluted_yoy_growth_ttm", "price_sales_ratio",
             "book_value_per_share_fq", "price_book_fq",
             "earnings_per_share_diluted_ttm", "total_shares_outstanding_fundamental",
-            "total_debt_fq",
+            "total_debt_fq", "cash_n_short_term_invest_fq",
+            "total_revenue_ttm", "free_cash_flow_ttm",
             "price_target_average", "price_target_high", "price_target_low",
             "price_target_median", "price_earnings_growth_ttm",
             "recommendation_buy", "recommendation_hold", "recommendation_sell",
@@ -4042,6 +4043,23 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                 if vals.get("total_debt_fq") is not None:
                     try:
                         out["totalDebt"] = float(vals["total_debt_fq"])
+                    except Exception:
+                        pass
+                if vals.get("cash_n_short_term_invest_fq") is not None:
+                    try:
+                        out["totalCash"] = float(vals["cash_n_short_term_invest_fq"])
+                    except Exception:
+                        pass
+                if vals.get("total_revenue_ttm") is not None:
+                    try:
+                        rev_ttm = float(vals["total_revenue_ttm"])
+                        if rev_ttm > 0:
+                            out["totalRevenue"] = rev_ttm
+                    except Exception:
+                        pass
+                if vals.get("free_cash_flow_ttm") is not None:
+                    try:
+                        out["freeCashflow"] = float(vals["free_cash_flow_ttm"])
                     except Exception:
                         pass
                 # Analyst Price Targets & PEG Ratio
@@ -4234,28 +4252,197 @@ def _fetch_yahoo_quote_summary(ticker_symbol: str) -> dict:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _fetch_nasdaq_institutional_fallback(ticker_symbol: str):
-    """Crumb-free fallback for Major Institutional Holders via Nasdaq API when Yahoo is unavailable."""
+def _fetch_stockanalysis_rec_trend(ticker_symbol: str):
+    """
+    Crumb-free, cloud-proof 4-month Analyst Recommendation Trend from StockAnalysis Forecast page.
+    Returns DataFrame with columns [period, strongBuy, buy, hold, sell, strongSell] for the latest 4 months.
+    """
     try:
+        import re
+        sym = (ticker_symbol or "").strip().lower()
+        if not sym or "." in sym:
+            return None
+        r = requests.get(
+            f"https://stockanalysis.com/stocks/{sym}/forecast/",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"},
+            timeout=5,
+        )
+        if r.status_code != 200:
+            return None
+        objs = re.findall(r'\{[^{}]{0,260}strongBuy:\d+[^{}]{0,260}\}', r.text)
+        if not objs:
+            return None
+        parsed = []
+        for o in objs:
+            sb = re.search(r'strongBuy:(\d+)', o)
+            b  = re.search(r'(?<![a-zA-Z])buy:(\d+)', o)
+            h  = re.search(r'(?<![a-zA-Z])hold:(\d+)', o)
+            s  = re.search(r'(?<![a-zA-Z])sell:(\d+)', o)
+            ss = re.search(r'strongSell:(\d+)', o)
+            dt = re.search(r'date:"([^"]+)"', o)
+            if sb and b and h and s and ss:
+                parsed.append({
+                    "_date": dt.group(1) if dt else "",
+                    "strongBuy": int(sb.group(1)),
+                    "buy": int(b.group(1)),
+                    "hold": int(h.group(1)),
+                    "sell": int(s.group(1)),
+                    "strongSell": int(ss.group(1)),
+                })
+        if not parsed:
+            return None
+        parsed.sort(key=lambda x: x["_date"], reverse=True)
+        latest4 = parsed[:4]
+        periods = ["0m", "-1m", "-2m", "-3m"]
+        rows = []
+        for idx, item in enumerate(latest4):
+            rows.append({
+                "period": periods[idx],
+                "strongBuy": item["strongBuy"],
+                "buy": item["buy"],
+                "hold": item["hold"],
+                "sell": item["sell"],
+                "strongSell": item["strongSell"],
+            })
+        return pd.DataFrame(rows)
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_openinsider_transactions(ticker_symbol: str):
+    """
+    Crumb-free, cloud-proof Recent Insider Transactions from OpenInsider (SEC Form 4 filings).
+    Returns DataFrame with columns [Start Date, Insider, Position, Shares, Value, Text, Ownership].
+    """
+    try:
+        from bs4 import BeautifulSoup
+        sym = (ticker_symbol or "").strip().upper()
+        if not sym or "." in sym:
+            return None
+        r = requests.get(
+            f"http://openinsider.com/screener?s={urllib.parse.quote(sym)}&cnt=20",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"},
+            timeout=5,
+        )
+        if r.status_code != 200 or "tinytable" not in r.text:
+            return None
+        soup = BeautifulSoup(r.text, "html.parser")
+        tbl = soup.select_one("table.tinytable")
+        if not tbl:
+            return None
+        rows = []
+        for tr in tbl.select("tbody tr")[:20]:
+            tds = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+            if len(tds) < 12:
+                continue
+            trade_dt = tds[2] or tds[1][:10]
+            insider_name = tds[4] or "N/A"
+            title = tds[5] or "Insider"
+            trade_type = tds[6] or ""
+            qty_str = tds[8].replace(",", "").replace("+", "").replace("-", "").strip()
+            val_str = tds[11].replace("$", "").replace(",", "").replace("+", "").replace("-", "").strip()
+            try:
+                qty_int = int(float(qty_str)) if qty_str else 0
+            except Exception:
+                qty_int = 0
+            try:
+                val_int = int(float(val_str)) if val_str else 0
+            except Exception:
+                val_int = 0
+            rows.append({
+                "Start Date": trade_dt,
+                "Insider": insider_name,
+                "Position": title,
+                "Shares": qty_int,
+                "Value": val_int,
+                "Text": trade_type,
+                "Ownership": "D",
+            })
+        return pd.DataFrame(rows) if rows else None
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_nasdaq_institutional_fallback(ticker_symbol: str):
+    """
+    Crumb-free, cloud-proof Major Holders Breakdown combining:
+      - Nasdaq Institutional Holdings API (Institutional % + Number of Institutions from activePositions)
+      - Finviz Quote page (Insider Own % or (Shs Outstand - Shs Float) / Shs Outstand)
+    """
+    try:
+        from bs4 import BeautifulSoup
         sym = (ticker_symbol or "").strip().upper()
         if not sym or sym.endswith(".TA"):
             return None
-        r = requests.get(
-            f"https://api.nasdaq.com/api/company/{sym.replace('-', '.')}/institutional-holdings?limit=5&type=TOTAL&sortColumn=marketValue&sortOrder=DESC",
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-            timeout=4,
-        )
-        if r.status_code == 200:
-            summ = (r.json().get("data") or {}).get("ownershipSummary") or {}
-            pct_str = str((summ.get("SharesOutstandingPCT") or {}).get("value") or "").replace("%", "").strip()
-            if pct_str:
-                inst_pct = float(pct_str) / 100.0
-                return pd.DataFrame([
-                    {"Breakdown": "insidersPercentHeld", "Value": 0.0},
-                    {"Breakdown": "institutionsPercentHeld", "Value": inst_pct},
-                    {"Breakdown": "institutionsFloatPercentHeld", "Value": inst_pct},
-                    {"Breakdown": "institutionsCount", "Value": 0.0},
-                ])
+        hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"}
+        inst_pct = None
+        inst_count = 0.0
+        insiders_pct = None
+
+        # 1. Nasdaq Institutional Holdings (Inst % + Institutions Count)
+        try:
+            r = requests.get(
+                f"https://api.nasdaq.com/api/company/{sym.replace('-', '.')}/institutional-holdings?limit=5&type=TOTAL&sortColumn=marketValue&sortOrder=DESC",
+                headers=hdrs,
+                timeout=4.5,
+            )
+            if r.status_code == 200:
+                d = r.json().get("data") or {}
+                summ = d.get("ownershipSummary") or {}
+                pct_str = str((summ.get("SharesOutstandingPCT") or {}).get("value") or "").replace("%", "").strip()
+                if pct_str:
+                    inst_pct = float(pct_str) / 100.0
+                ap_rows = (d.get("activePositions") or {}).get("rows") or []
+                for apr in ap_rows:
+                    if "total" in str(apr.get("positions", "")).lower():
+                        h_str = str(apr.get("holders", "")).replace(",", "").strip()
+                        if h_str.isdigit():
+                            inst_count = float(h_str)
+                            break
+        except Exception:
+            pass
+
+        # 2. Finviz Quote (Insiders % & fallback Inst %)
+        try:
+            def _parse_sh_num(s):
+                s = str(s or "").strip().upper()
+                mult = 1e9 if s.endswith("B") else (1e6 if s.endswith("M") else (1e3 if s.endswith("K") else 1.0))
+                s = s.rstrip("BMK")
+                return float(s) * mult
+            rf = requests.get(f"https://finviz.com/quote.ashx?t={sym.replace('-', '.')}", headers=hdrs, timeout=4.5)
+            if rf.status_code == 200:
+                soup = BeautifulSoup(rf.text, "html.parser")
+                tds = [td.get_text(strip=True) for td in soup.find_all("td")]
+                if "Insider Own" in tds:
+                    v_in = tds[tds.index("Insider Own") + 1].replace("%", "").strip()
+                    if v_in and v_in != "-":
+                        insiders_pct = float(v_in) / 100.0
+                if insiders_pct is None and "Shs Outstand" in tds and "Shs Float" in tds:
+                    try:
+                        sh_out = _parse_sh_num(tds[tds.index("Shs Outstand") + 1])
+                        sh_flt = _parse_sh_num(tds[tds.index("Shs Float") + 1])
+                        if sh_out > 0 and 0 < sh_flt <= sh_out:
+                            insiders_pct = max(0.001, (sh_out - sh_flt) / sh_out)
+                    except Exception:
+                        pass
+                if inst_pct is None and "Inst Own" in tds:
+                    v_io = tds[tds.index("Inst Own") + 1].replace("%", "").strip()
+                    if v_io and v_io != "-":
+                        inst_pct = float(v_io) / 100.0
+        except Exception:
+            pass
+
+        if inst_pct is not None:
+            ins_v = insiders_pct if insiders_pct is not None else 0.005
+            float_inst = min(0.999, inst_pct / max(0.1, 1.0 - ins_v))
+            return pd.DataFrame([
+                {"Breakdown": "insidersPercentHeld", "Value": ins_v},
+                {"Breakdown": "institutionsPercentHeld", "Value": inst_pct},
+                {"Breakdown": "institutionsFloatPercentHeld", "Value": float_inst},
+                {"Breakdown": "institutionsCount", "Value": inst_count},
+            ])
     except Exception:
         pass
     return None
@@ -4287,7 +4474,7 @@ def _fetch_dividends_and_holders(ticker_symbol: str):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 18):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 19):
 
     stock = yf.Ticker(ticker_symbol)
 
@@ -4540,7 +4727,8 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 18):
         if sh_out and sh_out > 0:
             info.setdefault("sharesOutstanding", sh_out)
             if info.get("currentPrice"):
-                info.setdefault("marketCap", float(info["currentPrice"]) * float(sh_out))
+                # Always keep marketCap synchronized with live currentPrice * sharesOutstanding
+                info["marketCap"] = float(info["currentPrice"]) * float(sh_out)
 
         t_eps_fin = _latest_col_val(df_fin_a, ["Diluted EPS", "Basic EPS"])
         if t_eps_fin is not None:
@@ -8228,11 +8416,13 @@ if st.session_state.page_selector == "Dashboard":
                     if peg_ratio:
                         st.info(tr("peg_ratio_indicator").format(peg_ratio=peg_ratio))
 
-                    # --- Analyst Recommendation Trend (Stacked Bar Chart) ---
+                    # --- Analyst Recommendation Trend (Stacked Bar Chart — 4 Months) ---
                     rec_df = None
                     if isinstance(info.get("_yf_rec_trend"), list) and info["_yf_rec_trend"]:
                         rec_df = pd.DataFrame(info["_yf_rec_trend"])
-                    elif not IS_CLOUD_MODE:
+                    if rec_df is None or rec_df.empty:
+                        rec_df = _fetch_stockanalysis_rec_trend(ticker_input)
+                    if (rec_df is None or rec_df.empty) and not IS_CLOUD_MODE:
                         try:
                             ticker_obj = yf.Ticker(ticker_input)
                             rec_df = ticker_obj.recommendations
@@ -9233,6 +9423,8 @@ if st.session_state.page_selector == "Dashboard":
                             _cached_insider_trans = _fb_ins
                     if _cached_major_holders is None or (hasattr(_cached_major_holders, "empty") and _cached_major_holders.empty):
                         _cached_major_holders = _fetch_nasdaq_institutional_fallback(ticker_input)
+                    if _cached_insider_trans is None or (hasattr(_cached_insider_trans, "empty") and _cached_insider_trans.empty):
+                        _cached_insider_trans = _fetch_openinsider_transactions(ticker_input)
                     
                     if divs is not None and not divs.empty:
                         divs.index = pd.to_datetime(divs.index).tz_localize(None)
