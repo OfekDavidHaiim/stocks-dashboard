@@ -954,7 +954,7 @@ def fetch_stock_news(ticker_symbol: str, limit: int = 8) -> list:
     # 1. Primary: Direct Yahoo Finance Search News API (crumb-free)
     try:
         url1 = f"https://query2.finance.yahoo.com/v1/finance/search?q={urllib.parse.quote(sym)}&quotesCount=0&newsCount={max(limit, 10)}"
-        r1 = requests.get(url1, headers=headers, timeout=8)
+        r1 = requests.get(url1, headers=headers, timeout=4)
         if r1.status_code == 200:
             for item in (r1.json().get("news") or []):
                 title = str(item.get("title") or "").strip()
@@ -983,7 +983,7 @@ def fetch_stock_news(ticker_symbol: str, limit: int = 8) -> list:
     if len(articles) < limit:
         try:
             url2 = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={urllib.parse.quote(sym)}&region=US&lang=en-US"
-            r2 = requests.get(url2, headers=headers, timeout=8)
+            r2 = requests.get(url2, headers=headers, timeout=4)
             if r2.status_code == 200 and "<item>" in r2.text:
                 root = ET.fromstring(r2.content)
                 for it in root.findall(".//item"):
@@ -1920,7 +1920,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
 
 
 # --- Helper Functions ---
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def get_ticker_tape_prices():
     tickers = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "TSLA", "NICE.TA", "TEVA"]
 
@@ -1983,24 +1983,13 @@ def render_ticker_tape():
 
 def _fetch_statement(ticker_obj, method_name, freq, fallback_attr):
     """
-    Try the newer get_* API first (returns 5 yrs), fall back to old property (4 yrs),
-    then fall back to direct Crumb-free Yahoo fundamentals-timeseries API.
-    Returns a DataFrame transposed so rows=dates, cols=metrics.
+    Fastest-first statement fetcher:
+      1. Direct Crumb-free Yahoo fundamentals-timeseries API (~0.25s, immune to yfinance 429/crumb hangs)
+      2. yfinance get_* API (fallback)
+      3. yfinance legacy property (fallback)
+    Returns a DataFrame with rows=dates, cols=metrics.
     """
-    try:
-        fn = getattr(ticker_obj, method_name)
-        df = fn(freq=freq, pretty=True, as_dict=False)
-        if df is not None and not df.empty:
-            return df.T          # new API: rows=metrics, cols=dates → transpose
-    except Exception:
-        pass
-    try:
-        df = getattr(ticker_obj, fallback_attr)
-        if df is not None and not df.empty:
-            return df.T          # old property: same layout
-    except Exception:
-        pass
-    # Direct Crumb-free fallback via Yahoo fundamentals-timeseries API
+    # 1. Primary: Direct Crumb-free Yahoo fundamentals-timeseries API
     try:
         import re
         from yfinance import const as _yf_const
@@ -2018,7 +2007,7 @@ def _fetch_statement(ticker_obj, method_name, freq, fallback_attr):
                 r = requests.get(
                     url,
                     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-                    timeout=10
+                    timeout=5
                 )
                 if r.status_code == 200:
                     res = r.json().get("timeseries", {}).get("result", [])
@@ -2038,6 +2027,21 @@ def _fetch_statement(ticker_obj, method_name, freq, fallback_attr):
                     if cols_dict:
                         df_direct = pd.DataFrame(cols_dict).sort_index()
                         return df_direct
+    except Exception:
+        pass
+    # 2. Fallback: yfinance get_* API
+    try:
+        fn = getattr(ticker_obj, method_name)
+        df = fn(freq=freq, pretty=True, as_dict=False)
+        if df is not None and not df.empty:
+            return df.T
+    except Exception:
+        pass
+    # 3. Fallback: legacy property
+    try:
+        df = getattr(ticker_obj, fallback_attr)
+        if df is not None and not df.empty:
+            return df.T
     except Exception:
         pass
     return pd.DataFrame()
@@ -2176,7 +2180,7 @@ def _get_sec_cik_map() -> dict:
     """Fetch and cache the official SEC ticker-to-10-digit-CIK mapping."""
     try:
         headers = {'User-Agent': 'StocksDashboardApp/1.0 (contact@stocksdashboard.app)'}
-        resp = requests.get("https://www.sec.gov/files/company_tickers.json", headers=headers, timeout=10)
+        resp = requests.get("https://www.sec.gov/files/company_tickers.json", headers=headers, timeout=6)
         if resp.status_code == 200:
             data = resp.json()
             cik_map = {}
@@ -2248,7 +2252,7 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
             return empty, empty, empty, empty, empty, empty
 
         headers = {'User-Agent': 'StocksDashboardApp/1.0 (contact@stocksdashboard.app)'}
-        resp = requests.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json", headers=headers, timeout=12)
+        resp = requests.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json", headers=headers, timeout=6)
         if resp.status_code != 200:
             return empty, empty, empty, empty, empty, empty
         facts_json = resp.json().get('facts', {})
@@ -3335,7 +3339,7 @@ def _fetch_direct_yahoo_chart(ticker_symbol: str, range_str: str = "10y"):
         r = requests.get(
             url,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-            timeout=10
+            timeout=5
         )
         if r.status_code != 200:
             return pd.DataFrame(), {}
@@ -3857,22 +3861,29 @@ def _build_year_end_forecast_dfs(df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_dividends_and_holders(ticker_symbol: str):
-    """Fetch dividends, major_holders, and insider_transactions in parallel with 1-hour cache."""
+    """Fetch dividends, major_holders, and insider_transactions in parallel with strict 3.5s cap."""
     t_obj = yf.Ticker(ticker_symbol)
     def _get(attr):
         try:
             return getattr(t_obj, attr)
         except Exception:
             return None
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as _ex:
-        f_div = _ex.submit(_get, "dividends")
-        f_mh  = _ex.submit(_get, "major_holders")
-        f_ins = _ex.submit(_get, "insider_transactions")
-        return f_div.result(), f_mh.result(), f_ins.result()
+    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+    f_div = _ex.submit(_get, "dividends")
+    f_mh  = _ex.submit(_get, "major_holders")
+    f_ins = _ex.submit(_get, "insider_transactions")
+    def _wait(fut, sec=3.5):
+        try:
+            return fut.result(timeout=sec)
+        except Exception:
+            return None
+    res = (_wait(f_div, 3.5), _wait(f_mh, 3.5), _wait(f_ins, 3.5))
+    _ex.shutdown(wait=False)
+    return res
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 12):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
 
     stock = yf.Ticker(ticker_symbol)
 
@@ -3891,25 +3902,32 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 12):
                     break
         return h, m
 
-    # Run all 8 Yahoo statement, chart, and info fetches in parallel (4-6x faster on cloud!)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as _ex:
-        f_fin_a = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "yearly",    "financials")
-        f_bs_a  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "yearly",    "balance_sheet")
-        f_cf_a  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "yearly",    "cashflow")
-        f_fin_q = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "quarterly", "quarterly_financials")
-        f_bs_q  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "quarterly", "quarterly_balance_sheet")
-        f_cf_q  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "quarterly", "quarterly_cashflow")
-        f_chart = _ex.submit(_safe_chart)
-        f_info  = _ex.submit(_safe_info)
+    # Run all 8 Yahoo statement, chart, and info fetches in parallel with strict timeouts!
+    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    f_fin_a = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "yearly",    "financials")
+    f_bs_a  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "yearly",    "balance_sheet")
+    f_cf_a  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "yearly",    "cashflow")
+    f_fin_q = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "quarterly", "quarterly_financials")
+    f_bs_q  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "quarterly", "quarterly_balance_sheet")
+    f_cf_q  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "quarterly", "quarterly_cashflow")
+    f_chart = _ex.submit(_safe_chart)
+    f_info  = _ex.submit(_safe_info)
 
-        financials              = f_fin_a.result()
-        balance_sheet           = f_bs_a.result()
-        cashflow                = f_cf_a.result()
-        quarterly_financials    = f_fin_q.result()
-        quarterly_balance_sheet = f_bs_q.result()
-        quarterly_cashflow      = f_cf_q.result()
-        history, chart_meta     = f_chart.result()
-        info                    = f_info.result()
+    def _res(fut, default, timeout_sec=6.0):
+        try:
+            return fut.result(timeout=timeout_sec)
+        except Exception:
+            return default
+
+    financials              = _res(f_fin_a, pd.DataFrame(), 6.0)
+    balance_sheet           = _res(f_bs_a,  pd.DataFrame(), 6.0)
+    cashflow                = _res(f_cf_a,  pd.DataFrame(), 6.0)
+    quarterly_financials    = _res(f_fin_q, pd.DataFrame(), 6.0)
+    quarterly_balance_sheet = _res(f_bs_q,  pd.DataFrame(), 6.0)
+    quarterly_cashflow      = _res(f_cf_q,  pd.DataFrame(), 6.0)
+    history, chart_meta     = _res(f_chart, (pd.DataFrame(), {}), 6.0)
+    info                    = _res(f_info,  {}, 4.0)
+    _ex.shutdown(wait=False)
 
     if history is None or history.empty:
         for p in ["10y", "max", "5y", "1y", "6m"]:

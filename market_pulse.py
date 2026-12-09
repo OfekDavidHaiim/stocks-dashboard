@@ -41,7 +41,7 @@ def _fetch_fast_close_series(sym: str, range_str: str = "1y") -> pd.Series:
         r = requests.get(
             url,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-            timeout=8,
+            timeout=5,
         )
         if r.status_code != 200:
             return pd.Series(dtype=float)

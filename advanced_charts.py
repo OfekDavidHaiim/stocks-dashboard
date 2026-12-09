@@ -662,7 +662,7 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
                 "range": [0, 1],
             },
             headers=headers,
-            timeout=8,
+            timeout=5,
         )
         if tv_resp.status_code == 200:
             items = tv_resp.json().get("data", [])
@@ -691,7 +691,7 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
             r_nq = _req.get(
                 f"https://api.nasdaq.com/api/company/{sym.replace('-', '.')}/earnings-surprise",
                 headers=headers,
-                timeout=10,
+                timeout=5,
             )
             if r_nq.status_code == 200:
                 tbl_rows = (r_nq.json().get("data") or {}).get("earningsSurpriseTable", {}).get("rows") or []
