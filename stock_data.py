@@ -17,6 +17,7 @@ import urllib.parse
 import requests
 import os
 import json
+import concurrent.futures
 
 from advanced_charts import (
     create_sankey_income_statement,
