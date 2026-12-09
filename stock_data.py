@@ -3229,7 +3229,11 @@ def _enrich_quarterly_history(ticker_symbol: str, fin_curr: str,
         ]
         return min(counts)
 
-    if _min_core_depth() < 30:
+    # Only trigger slow external StockAnalysis / TradingView scrapers when core quarterly
+    # Revenue history is genuinely sparse (< 8 quarters, e.g. foreign/TASE tickers).
+    # US tickers already have full 10-year quarterly history from Yahoo + SEC EDGAR.
+    _rev_q_count = _col_count(df_fin_q, "Total Revenue")
+    if _rev_q_count < 8:
         try:
             sa_fin_q, sa_bs_q, sa_cf_q = _fetch_stockanalysis_quarterly(
                 ticker_symbol, fin_curr, ref_fin_q=df_fin_q, ref_shares=ref_shares
@@ -3240,7 +3244,7 @@ def _enrich_quarterly_history(ticker_symbol: str, fin_curr: str,
         except Exception:
             pass
 
-    if _min_core_depth() < 30:
+    if _col_count(df_fin_q, "Total Revenue") < 8:
         try:
             tv_fin_q, tv_bs_q, tv_cf_q = _fetch_tradingview_quarterly(
                 ticker_symbol, fin_curr, ref_fin_q=df_fin_q, ref_bs_q=df_bs_q, ref_shares=ref_shares
@@ -3860,30 +3864,51 @@ def _build_year_end_forecast_dfs(df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, 
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+def _load_screener_meta_lookup() -> dict:
+    """Instant in-memory lookup of ticker -> {name, sector, market_cap} from screener_cache.json (0ms)."""
+    try:
+        cache = load_screener_cache()
+        if cache and isinstance(cache.get("all_stocks"), list):
+            return {
+                str(r.get("ticker", "")).upper(): {
+                    "name": r.get("name"),
+                    "sector": r.get("sector"),
+                    "market_cap": r.get("market_cap"),
+                }
+                for r in cache["all_stocks"]
+                if r.get("ticker")
+            }
+    except Exception:
+        pass
+    return {}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_dividends_and_holders(ticker_symbol: str):
-    """Fetch dividends, major_holders, and insider_transactions in parallel with strict 3.5s cap."""
+    """Fetch dividends, major_holders, and insider_transactions in parallel with strict timeout cap."""
     t_obj = yf.Ticker(ticker_symbol)
     def _get(attr):
         try:
             return getattr(t_obj, attr)
         except Exception:
             return None
+    _cap = 2.0 if IS_CLOUD_MODE else 3.5
     _ex = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     f_div = _ex.submit(_get, "dividends")
     f_mh  = _ex.submit(_get, "major_holders")
     f_ins = _ex.submit(_get, "insider_transactions")
-    def _wait(fut, sec=3.5):
+    def _wait(fut, sec=_cap):
         try:
             return fut.result(timeout=sec)
         except Exception:
             return None
-    res = (_wait(f_div, 3.5), _wait(f_mh, 3.5), _wait(f_ins, 3.5))
+    res = (_wait(f_div, _cap), _wait(f_mh, _cap), _wait(f_ins, _cap))
     _ex.shutdown(wait=False)
     return res
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 14):
 
     stock = yf.Ticker(ticker_symbol)
 
@@ -3902,8 +3927,9 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
                     break
         return h, m
 
-    # Run all 8 Yahoo statement, chart, and info fetches in parallel with strict timeouts!
-    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    # Wave 1: Launch all 8 Yahoo calls in parallel; as soon as chart returns (~0.5s),
+    # immediately launch SEC EDGAR in parallel with the remaining calls!
+    _ex = concurrent.futures.ThreadPoolExecutor(max_workers=10)
     f_fin_a = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "yearly",    "financials")
     f_bs_a  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "yearly",    "balance_sheet")
     f_cf_a  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "yearly",    "cashflow")
@@ -3913,20 +3939,26 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
     f_chart = _ex.submit(_safe_chart)
     f_info  = _ex.submit(_safe_info)
 
-    def _res(fut, default, timeout_sec=6.0):
+    def _res(fut, default, timeout_sec=5.0):
         try:
             return fut.result(timeout=timeout_sec)
         except Exception:
             return default
 
-    financials              = _res(f_fin_a, pd.DataFrame(), 6.0)
-    balance_sheet           = _res(f_bs_a,  pd.DataFrame(), 6.0)
-    cashflow                = _res(f_cf_a,  pd.DataFrame(), 6.0)
-    quarterly_financials    = _res(f_fin_q, pd.DataFrame(), 6.0)
-    quarterly_balance_sheet = _res(f_bs_q,  pd.DataFrame(), 6.0)
-    quarterly_cashflow      = _res(f_cf_q,  pd.DataFrame(), 6.0)
-    history, chart_meta     = _res(f_chart, (pd.DataFrame(), {}), 6.0)
-    info                    = _res(f_info,  {}, 4.0)
+    # Wait for fast direct Yahoo chart first (~0.5s) so we can launch SEC EDGAR immediately in parallel
+    history, chart_meta = _res(f_chart, (pd.DataFrame(), {}), 5.0)
+    raw_trade_curr_early = (chart_meta.get("currency") if chart_meta else None) or ("ILA" if ticker_symbol.upper().endswith(".TA") else "USD")
+    splits_early = history['Stock Splits'] if (history is not None and not history.empty and 'Stock Splits' in history.columns) else pd.Series(dtype=float)
+    f_sec = _ex.submit(_fetch_sec_edgar_statements, ticker_symbol, splits_early, _norm_currency_code(raw_trade_curr_early))
+
+    financials              = _res(f_fin_a, pd.DataFrame(), 5.0)
+    balance_sheet           = _res(f_bs_a,  pd.DataFrame(), 5.0)
+    cashflow                = _res(f_cf_a,  pd.DataFrame(), 5.0)
+    quarterly_financials    = _res(f_fin_q, pd.DataFrame(), 5.0)
+    quarterly_balance_sheet = _res(f_bs_q,  pd.DataFrame(), 5.0)
+    quarterly_cashflow      = _res(f_cf_q,  pd.DataFrame(), 5.0)
+    info                    = _res(f_info,  {}, 2.0 if IS_CLOUD_MODE else 4.0)
+    _sec_tuple              = _res(f_sec,   None, 5.0)
     _ex.shutdown(wait=False)
 
     if history is None or history.empty:
@@ -3944,7 +3976,13 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
 
     raw_trade_curr = info.get("currency") or (chart_meta.get("currency") if chart_meta else None) or ("ILA" if ticker_symbol.upper().endswith(".TA") else "USD")
     trade_curr = _norm_currency_code(raw_trade_curr)
-    raw_fin_curr = info.get("financialCurrency") or _detect_statement_currency(ticker_symbol) or trade_curr
+    # Only call _detect_statement_currency for non-USD / international stocks to avoid unnecessary extra HTTP round-trip
+    if info.get("financialCurrency"):
+        raw_fin_curr = info.get("financialCurrency")
+    elif trade_curr == "USD" and "." not in ticker_symbol:
+        raw_fin_curr = "USD"
+    else:
+        raw_fin_curr = _detect_statement_currency(ticker_symbol) or trade_curr
     fin_curr = _norm_currency_code(raw_fin_curr)
 
     df_fin_a = financials.sort_index() if not financials.empty else pd.DataFrame()
@@ -3991,14 +4029,17 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
         except Exception:
             pass
 
-    # ── Enrich with 10-Year SEC EDGAR Financial Statements ────────────────
+    # ── Enrich with 10-Year SEC EDGAR Financial Statements (already fetched in parallel!) ──
     ref_sh = 0.0
     try:
         ref_sh = float(_get_effective_shares(info) or 0.0)
-        splits_s = history['Stock Splits'] if (history is not None and not history.empty and 'Stock Splits' in history.columns) else pd.Series(dtype=float)
-        sec_fin_a, sec_bs_a, sec_cf_a, sec_fin_q, sec_bs_q, sec_cf_q = _fetch_sec_edgar_statements(
-            ticker_symbol, splits_s, preferred_currency=fin_curr
-        )
+        if _sec_tuple is not None:
+            sec_fin_a, sec_bs_a, sec_cf_a, sec_fin_q, sec_bs_q, sec_cf_q = _sec_tuple
+        else:
+            splits_s = history['Stock Splits'] if (history is not None and not history.empty and 'Stock Splits' in history.columns) else pd.Series(dtype=float)
+            sec_fin_a, sec_bs_a, sec_cf_a, sec_fin_q, sec_bs_q, sec_cf_q = _fetch_sec_edgar_statements(
+                ticker_symbol, splits_s, preferred_currency=fin_curr
+            )
         sec_fin_a, sec_fin_q = _normalize_sec_adr_shares(
             sec_fin_a, sec_fin_q, df_fin_a, df_fin_q, ref_shares=ref_sh if ref_sh > 1 else None
         )
@@ -4027,20 +4068,17 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
     except Exception:
         pass
 
-    # ── Populate price/profile from chart_meta + history first, then scale sub-unit currencies (ILA/GBp) ──
+    # ── Populate price/profile from instant local screener_cache.json + chart_meta (0ms!) ──
     try:
         if not info.get("sector") or not info.get("longName"):
             try:
-                _, _uni_meta = get_sp500_and_nasdaq_universe()
-                _m = _uni_meta.get(ticker_symbol.upper(), {})
+                _m = _load_screener_meta_lookup().get(ticker_symbol.upper(), {})
                 if _m:
                     if _m.get("name"):
                         info.setdefault("longName", _m["name"])
                         info.setdefault("shortName", _m["name"])
                     if _m.get("sector") and _m.get("sector") != "N/A":
                         info.setdefault("sector", _m["sector"])
-                    if _m.get("industry") and _m.get("industry") != "N/A":
-                        info.setdefault("industry", _m["industry"])
                     if _m.get("market_cap") and _m.get("market_cap") > 0:
                         info.setdefault("marketCap", float(_m["market_cap"]))
             except Exception:
@@ -4128,6 +4166,19 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 13):
         fcf_v = _latest_col_val(df_cf_a, ["Free Cash Flow"])
         ast_v = _latest_col_val(df_bs_a, ["Total Assets"])
         liab_v = _latest_col_val(df_bs_a, ["Total Liabilities Net Minority Interest"])
+
+        # Also backfill revenueGrowth & earningsGrowth from df_fin_a so Economic Moat & Growth Estimates never show N/A
+        if info.get("revenueGrowth") is None and df_fin_a is not None and not df_fin_a.empty and "Total Revenue" in df_fin_a.columns:
+            _rs = pd.to_numeric(df_fin_a["Total Revenue"], errors="coerce").dropna()
+            if len(_rs) >= 2 and _rs.iloc[-2] > 0:
+                info["revenueGrowth"] = float((_rs.iloc[-1] - _rs.iloc[-2]) / abs(_rs.iloc[-2]))
+        if info.get("earningsGrowth") is None and df_fin_a is not None and not df_fin_a.empty:
+            for _ec in ("Diluted EPS", "Net Income"):
+                if _ec in df_fin_a.columns:
+                    _es = pd.to_numeric(df_fin_a[_ec], errors="coerce").dropna()
+                    if len(_es) >= 2 and _es.iloc[-2] > 0:
+                        info["earningsGrowth"] = float((_es.iloc[-1] - _es.iloc[-2]) / abs(_es.iloc[-2]))
+                        break
         eq_v = _latest_col_val(df_bs_a, ["Stockholders Equity", "Common Stock Equity"])
         dbt_v = _latest_col_val(df_bs_a, ["Total Debt", "Long Term Debt"])
         csh_v = _latest_col_val(df_bs_a, ["Cash And Cash Equivalents"])
