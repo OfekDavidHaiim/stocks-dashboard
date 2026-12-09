@@ -6597,13 +6597,17 @@ if st.session_state.page_selector == "Dashboard":
                     if industry != 'N/A': industry = translate_text(industry)
                     if summary != 'No business summary available.': summary = translate_text(summary)
 
+                website_btn_html = (
+                    f'<a href="{website}" target="_blank" style="background-color: #2962ff; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 14px; font-weight: bold; font-family: Outfit, Rubik, sans-serif; display: inline-block;">{tr("visit_website")}</a>'
+                    if website else ''
+                )
                 st.markdown(f"""
                 <div style="background-color: #1c2030; border: 1px solid #2a2e39; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
                     <h2 style="margin: 0; color: #ffffff; font-family: 'Outfit', 'Rubik', sans-serif;">{long_name} ({ticker_input})</h2>
                     <p style="margin: 5px 0 15px 0; color: #d1d4dc; font-size: 14px; font-family: 'Outfit', 'Rubik', sans-serif;">
                         <strong style="color: #848e9c;">{tr('sector')}:</strong> {sector} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('industry')}:</strong> {industry} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('employees')}:</strong> {employees if isinstance(employees, int) else employees}
                     </p>
-                    {f'<a href="{website}" target="_blank" style="background-color: #2962ff; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 14px; font-weight: bold; font-family: \'Outfit\', \'Rubik\', sans-serif; display: inline-block;">{tr("visit_website")}</a>' if website else ''}
+                    {website_btn_html}
                 </div>
                 """, unsafe_allow_html=True)
 

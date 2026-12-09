@@ -7,6 +7,6 @@ services:
     startCommand: streamlit run stock_data.py --server.port $PORT --server.address 0.0.0.0
     envVars:
       - key: PYTHON_VERSION
-        value: 3.11.9
+        value: 3.12.7
       - key: MOATLYX_CLOUD
         value: "true"
