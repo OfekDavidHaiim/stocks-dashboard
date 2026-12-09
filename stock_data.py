@@ -5413,7 +5413,7 @@ _SP500_FALLBACK = [
 # Exact Yahoo Finance timeseries keys covering all 15 Financial Statements metrics
 _SCREENER_FIN_KEYS = [
     # Income Statement (8 metrics)
-    "TotalRevenue", "GrossProfit", "CostOfRevenue", "ReconciledCostOfRevenue",
+    "TotalRevenue", "OperatingRevenue", "GrossProfit", "CostOfRevenue", "ReconciledCostOfRevenue",
     "OperatingIncome", "TotalOperatingIncomeAsReported", "EBIT",
     "NetIncome", "NetIncomeCommonStockholders",
     "DilutedEPS", "BasicEPS",
@@ -5748,8 +5748,16 @@ def score_single_stock_from_ts(sym: str, ts_df: pd.DataFrame, meta_info: dict = 
         v = _safe_float(yf_info.get(key))
         return (v * sc_fin_fx) if v is not None else None
 
-    # ── 1. Total Revenue ────────────────────────────────────────────────────
-    rev_vals = _ex_usd(["TotalRevenue"])
+    # ── 1. Total Revenue (supports OperatingRevenue & GrossProfit + CostOfRevenue fallback) ──
+    rev_vals = _ex_usd(["TotalRevenue", "OperatingRevenue"])
+    if not rev_vals and ts_df is not None and not ts_df.empty:
+        gp_r = next((k for k in ["GrossProfit"] if k in ts_df.index), None)
+        cr_r = next((k for k in ["CostOfRevenue", "ReconciledCostOfRevenue"] if k in ts_df.index), None)
+        if gp_r and cr_r:
+            s_gp = pd.to_numeric(ts_df.loc[gp_r], errors="coerce")
+            s_cr = pd.to_numeric(ts_df.loc[cr_r], errors="coerce").abs()
+            s_sum = (s_gp + s_cr).dropna().sort_index()
+            rev_vals = [float(v) * sc_fin_fx for v in s_sum.values if pd.notna(v) and float(v) > 0]
     total_revenue = rev_vals[-1] if rev_vals else _yf_fin_usd("totalRevenue")
     revenue_growth = _calc_yoy_growth(rev_vals)
     if revenue_growth is None:
@@ -5818,18 +5826,27 @@ def score_single_stock_from_ts(sym: str, ts_df: pd.DataFrame, meta_info: dict = 
     pm_parts = [v for v in [operating_margin, eff_net_margin] if v is not None]
     profit_margins = round(sum(pm_parts) / len(pm_parts), 2) if pm_parts else None
 
-    # ── 7. Diluted EPS ──────────────────────────────────────────────────────
+    # ── 7. Diluted EPS (with automatic NetIncome / Shares derivation when Yahoo omits EPS) ──
+    sh_vals = _extract_ts_series(ts_df, ["DilutedAverageShares", "OrdinarySharesNumber", "ShareIssued", "BasicAverageShares"])
+    shares_outstanding = sh_vals[-1] if sh_vals else _safe_float(yf_info.get("sharesOutstanding"))
+
     eps_vals = _ex_usd(["DilutedEPS", "BasicEPS"])
+    if not eps_vals and ts_df is not None and not ts_df.empty:
+        ni_key = next((k for k in ["NetIncome", "NetIncomeCommonStockholders"] if k in ts_df.index), None)
+        sh_key = next((k for k in ["DilutedAverageShares", "OrdinarySharesNumber", "ShareIssued", "BasicAverageShares"] if k in ts_df.index), None)
+        if ni_key and sh_key:
+            s_ni = pd.to_numeric(ts_df.loc[ni_key], errors="coerce")
+            s_sh = pd.to_numeric(ts_df.loc[sh_key], errors="coerce").replace(0, np.nan)
+            s_eps_calc = (s_ni / s_sh).dropna().sort_index()
+            eps_vals = [float(v) * sc_fin_fx for v in s_eps_calc.values if pd.notna(v) and np.isfinite(float(v))]
     _yf_eps_usd = _safe_float(yf_info.get("trailingEps"))
-    diluted_eps = eps_vals[-1] if eps_vals else ((_yf_eps_usd * sc_trade_fx) if _yf_eps_usd is not None else None)
+    diluted_eps = eps_vals[-1] if eps_vals else ((_yf_eps_usd * sc_trade_fx) if _yf_eps_usd is not None else ((net_income / shares_outstanding) if (net_income is not None and shares_outstanding and shares_outstanding > 0) else None))
     eps_growth = _calc_yoy_growth(eps_vals)
     if eps_growth is None:
         eps_growth = earnings_growth
     eps_cagr, eps_consistency = _calc_cagr_and_consistency(eps_vals)
 
     # ── 8. Shares Outstanding (Buybacks vs Dilution) ────────────────────────
-    sh_vals = _extract_ts_series(ts_df, ["DilutedAverageShares", "OrdinarySharesNumber", "ShareIssued", "BasicAverageShares"])
-    shares_outstanding = sh_vals[-1] if sh_vals else _safe_float(yf_info.get("sharesOutstanding"))
     share_change_pct = None
     buyback_score = None
     if len(sh_vals) >= 2 and sh_vals[0] > 0 and sh_vals[-1] > 0:
@@ -6147,6 +6164,8 @@ def _fetch_direct_timeseries_df(sym: str, sess) -> pd.DataFrame:
         f"?symbol={sym}&type={type_str}&period1=1483142400&period2=1900000000"
     )
     r = sess.get(url, timeout=10)
+    if r.status_code == 429:
+        raise RuntimeError("429 rate limited")
     if r.status_code != 200:
         return pd.DataFrame()
     res = r.json().get("timeseries", {}).get("result", [])
@@ -6267,11 +6286,17 @@ def run_screener_scan(progress_bar=None, status_text=None, max_workers: int = 20
         "by_sector":     by_sector,
         "all_stocks":    rows,
     }
-    try:
-        with open(SCREENER_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(cache_data, f, ensure_ascii=False, indent=2, default=str)
-    except Exception:
-        pass
+    # Zero-wipe protection: never overwrite a valid screener_cache.json with an empty/failed scan
+    if len(rows) >= 20:
+        try:
+            with open(SCREENER_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(cache_data, f, ensure_ascii=False, indent=2, default=str)
+        except Exception:
+            pass
+    else:
+        prev_cache = load_screener_cache()
+        if prev_cache and prev_cache.get("top_20"):
+            return prev_cache
 
     return cache_data
 

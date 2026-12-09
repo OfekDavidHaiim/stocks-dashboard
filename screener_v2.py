@@ -155,6 +155,20 @@ def enrich_screener_universe(cache: dict) -> list:
         rg = _sfloat(r.get("revenue_growth")) or 0.0
         fm = _sfloat(r.get("fcf_margin")) or 0.0
         r["rule_of_40"] = round(rg + fm, 1)
+
+        # Estimate P/E and ROIC % directly from financial statements
+        pr = _sfloat(r.get("current_price"))
+        eps = _sfloat(r.get("diluted_eps"))
+        r["est_pe"] = round(pr / eps, 1) if (pr and pr > 0 and eps and eps > 0 and (pr / eps) <= 250) else None
+        op_i = _sfloat(r.get("operating_income"))
+        tot_a = _sfloat(r.get("total_assets"))
+        tot_l = _sfloat(r.get("total_liabilities"))
+        tot_d = _sfloat(r.get("total_debt")) or 0.0
+        tot_c = _sfloat(r.get("total_cash")) or 0.0
+        eq_approx = (tot_a - tot_l) if (tot_a and tot_l is not None) else None
+        inv_cap = (eq_approx + tot_d - tot_c) if (eq_approx is not None and (eq_approx + tot_d - tot_c) > 0) else ((eq_approx + tot_d) if (eq_approx is not None and (eq_approx + tot_d) > 0) else None)
+        r["est_roic"] = round(min(max((op_i * 0.79 / inv_cap) * 100.0, -50.0), 120.0), 1) if (op_i is not None and inv_cap and inv_cap > 0) else None
+
         enriched.append(r)
 
     enriched.sort(key=lambda x: x.get("composite_score", 0.0), reverse=True)
@@ -342,7 +356,14 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
         }
         st.info(preset_desc_map[preset])
 
-        # Interactive Sliders
+        # Interactive Search + Sliders
+        search_q = st.text_input(
+            "🔎 חיפוש מהיר לפי טיקר או שם חברה:" if is_he else "🔎 Quick Search by Ticker or Company Name:",
+            value="",
+            placeholder="e.g. NVDA, MSFT, Apple..." if not is_he else "למשל NVDA, MSFT, Apple...",
+            key=f"f_search_{preset}",
+        ).strip().upper()
+
         all_secs = sorted(set(s.get("sector", "Other") for s in all_stocks if s.get("sector")))
         f_col1, f_col2, f_col3 = st.columns(3)
         sel_secs = f_col1.multiselect("סקטורים:" if is_he else "Sectors:", options=all_secs, default=[], key=f"f_sec_{preset}")
@@ -357,6 +378,8 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
         # Apply filters
         filtered = []
         for s in all_stocks:
+            if search_q and (search_q not in str(s.get("ticker", "")).upper() and search_q not in str(s.get("name", "")).upper()):
+                continue
             if sel_secs and s.get("sector") not in sel_secs:
                 continue
             if (s.get("composite_score") or 0) < min_score:
@@ -445,15 +468,17 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
                     "Sector": r.get("sector", ""),
                     "Quality": round(r.get("composite_score", 0), 1),
                     "Price": f"${r.get('current_price', 0):,.2f}",
+                    "P/E": f"{r['est_pe']:.1f}x" if r.get("est_pe") is not None else "N/A",
                     "Est. Fair Value": f"${r['est_fair_value']:,.2f}" if r.get("est_fair_value") else "N/A",
                     "Margin of Safety": f"{r['margin_of_safety']:+.1f}%" if r.get("margin_of_safety") is not None else "N/A",
                     "Rev Growth": f"{r['revenue_growth']:+.1f}%" if r.get("revenue_growth") is not None else "N/A",
                     "Gross Margin": f"{r['gross_margin']:.1f}%" if r.get("gross_margin") is not None else "N/A",
                     "FCF Margin": f"{r['fcf_margin']:.1f}%" if r.get("fcf_margin") is not None else "N/A",
                     "Rule of 40": f"{r['rule_of_40']:.1f}%",
+                    "ROIC": f"{r['est_roic']:.1f}%" if r.get("est_roic") is not None else "N/A",
                     "ROE": f"{r['roe']:.1f}%" if r.get("roe") is not None else "N/A",
                 }
-                for r in filtered[:40]
+                for r in filtered[:60]
             ])
             st.dataframe(df_show, use_container_width=True, hide_index=True)
 
