@@ -2290,7 +2290,7 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
             return empty, empty, empty, empty, empty, empty
 
         headers = {'User-Agent': 'StocksDashboardApp/1.0 (contact@stocksdashboard.app)'}
-        resp = requests.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json", headers=headers, timeout=6)
+        resp = requests.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json", headers=headers, timeout=10)
         if resp.status_code != 200:
             return empty, empty, empty, empty, empty, empty
         facts_json = resp.json().get('facts', {})
@@ -2441,6 +2441,24 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
         primary_fin_forms = annual_forms | {'10-Q', '10-Q/A', 'S-1', 'S-1/A', '6-K', '6-K/A'}
         skip_proxy_forms = {'DEF 14A', 'DEF 14A/A', 'PRE 14A', 'DEFA14A'}
 
+        # Fast memoized date & fiscal-quarter parsers (~100x faster than calling pd.to_datetime 20,000x on 0.1 CPU!)
+        _min_yr_keep = pd.Timestamp.now().year - 12
+        _ts_cache = {}
+        def _fast_ts(s):
+            v = _ts_cache.get(s)
+            if v is None:
+                v = pd.Timestamp(s)
+                _ts_cache[s] = v
+            return v
+
+        _q_cache = {}
+        def _fast_q(e_dt):
+            v = _q_cache.get(e_dt)
+            if v is None:
+                v = _to_fiscal_q_str(e_dt)
+                _q_cache[e_dt] = v
+            return v
+
         def _find_match_by_start(entries, target_start, max_end=None):
             best = None
             best_diff = 999
@@ -2478,12 +2496,15 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
                     for it in items:
                         if 'start' not in it or 'end' not in it or it.get('val') is None:
                             continue
+                        _end_s = it['end']
+                        if len(_end_s) >= 4 and _end_s[:4].isdigit() and int(_end_s[:4]) < _min_yr_keep:
+                            continue
                         form_u = str(it.get('form', '') or '').upper().strip()
                         if form_u in skip_proxy_forms:
                             continue
-                        s_dt = pd.to_datetime(it['start'])
-                        e_dt = pd.to_datetime(it['end'])
-                        f_dt = pd.to_datetime(it.get('filed', it['end']))
+                        s_dt = _fast_ts(it['start'])
+                        e_dt = _fast_ts(_end_s)
+                        f_dt = _fast_ts(it.get('filed', _end_s))
                         val = float(it['val'])
                         if (is_eps or is_shares) and not splits_clean.empty:
                             later_splits = splits_clean[splits_clean.index > f_dt]
@@ -2512,7 +2533,7 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
                         form, fp = ent['form'], ent['fp']
                         if 325 <= days <= 390 and (form in annual_forms or fp == 'FY'):
                             yr = (e_dt - pd.Timedelta(days=6)).year if (e_dt.month == 1 and e_dt.day <= 6) else e_dt.year
-                            qp = _to_fiscal_q_str(e_dt)
+                            qp = _fast_q(e_dt)
                             a_rows.append({'year': yr, 'q_period': qp, 'filed': ent['filed'], 'val': ent['val']})
                             fy_list.append(ent)
                         elif 65 <= days <= 115:
@@ -2621,12 +2642,15 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
                     for it in items:
                         if 'end' not in it or 'start' in it or it.get('val') is None:
                             continue
-                        e_dt = pd.to_datetime(it['end'])
-                        f_dt = pd.to_datetime(it.get('filed', it['end']))
+                        _end_s = it['end']
+                        if len(_end_s) >= 4 and _end_s[:4].isdigit() and int(_end_s[:4]) < _min_yr_keep:
+                            continue
+                        e_dt = _fast_ts(_end_s)
+                        f_dt = _fast_ts(it.get('filed', _end_s))
                         val = float(it['val'])
                         form = it.get('form', '')
                         fp = it.get('fp', '')
-                        qp = _to_fiscal_q_str(e_dt)
+                        qp = _fast_q(e_dt)
                         q_rows.append({'q_period': qp, 'filed': f_dt, 'val': val})
                         if form in annual_forms or fp == 'FY':
                             yr = (e_dt - pd.Timedelta(days=6)).year if (e_dt.month == 1 and e_dt.day <= 6) else e_dt.year
@@ -4542,7 +4566,7 @@ def _fetch_dividends_and_holders(ticker_symbol: str):
 
 
 @st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
-def _cached_dashboard_analytics(ticker_symbol: str, avg_pe_val: float, growth_rate_val: float, discount_rate_val: float, lang: str = "en", _cache_v: int = 22):
+def _cached_dashboard_analytics(ticker_symbol: str, avg_pe_val: float, growth_rate_val: float, discount_rate_val: float, lang: str = "en", _cache_v: int = 23):
     """Cache 9-model valuation, Economic Moat, and Forensic Quality Engine per ticker (0ms on tab switches!)."""
     _df_fin_a, _df_bs_a, _df_cf_a, _df_fin_q, _df_bs_q, _df_cf_q, _hist, _inf = fetch_financial_data(ticker_symbol)
     _vals = calculate_valuations(
@@ -4559,7 +4583,7 @@ def _cached_dashboard_analytics(ticker_symbol: str, avg_pe_val: float, growth_ra
 
 
 @st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 22):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 23):
     import time as _time
 
     stock = yf.Ticker(ticker_symbol)
@@ -4567,7 +4591,7 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 22):
     _shared_sess = _get_shared_http_session()
     _sec_cik_map = _get_sec_cik_map()
     _t_start = _time.monotonic()
-    _hard_deadline = _t_start + (7.5 if IS_CLOUD_MODE else 10.0)
+    _hard_deadline = _t_start + (12.0 if IS_CLOUD_MODE else 14.0)
 
     def _safe_info():
         if IS_CLOUD_MODE:
