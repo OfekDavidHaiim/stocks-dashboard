@@ -2043,20 +2043,24 @@ def _fetch_statement(ticker_obj, method_name, freq, fallback_attr, http_sess=Non
                 if r is not None and r.status_code == 200:
                     res = r.json().get("timeseries", {}).get("result", [])
                     cols_dict = {}
+                    _det_curr = None
                     for item in res:
                         for k, v in item.items():
                             if k not in ("meta", "timestamp") and isinstance(v, list):
                                 raw_k = k[len(prefix):] if k.startswith(prefix) else k
                                 pretty_k = re.sub(r"([A-Z]+)", r" \1", raw_k).strip()
-                                pts = {
-                                    pd.Timestamp(x["asOfDate"]): x["reportedValue"]["raw"]
-                                    for x in v
-                                    if isinstance(x, dict) and "asOfDate" in x and isinstance(x.get("reportedValue"), dict) and "raw" in x["reportedValue"]
-                                }
+                                pts = {}
+                                for x in v:
+                                    if isinstance(x, dict) and "asOfDate" in x and isinstance(x.get("reportedValue"), dict) and "raw" in x["reportedValue"]:
+                                        pts[pd.Timestamp(x["asOfDate"])] = x["reportedValue"]["raw"]
+                                        if not _det_curr and x.get("currencyCode"):
+                                            _det_curr = str(x["currencyCode"]).strip().upper()
                                 if pts:
                                     cols_dict[pretty_k] = pts
                     if cols_dict:
                         df_direct = pd.DataFrame(cols_dict).sort_index()
+                        if _det_curr:
+                            df_direct.attrs["currency_code"] = _det_curr
                         return df_direct
     except Exception:
         pass
@@ -2299,6 +2303,30 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
             return empty, empty, empty, empty, empty, empty
 
         pref_curr = _norm_currency_code(preferred_currency) if preferred_currency else None
+
+        # Auto-detect the company's TRUE primary SEC reporting currency (e.g. EUR for SPOT,
+        # TWD for TSM, CNY for BABA, USD for MELI/MSFT) by counting annual 10-K/20-F/40-F revenue filings.
+        _rev_probe_concepts = [
+            'RevenueFromContractWithCustomerExcludingAssessedTax',
+            'RevenueFromContractWithCustomerIncludingAssessedTax',
+            'Revenues', 'SalesRevenueNet', 'Revenue',
+            'NetIncomeLoss', 'ProfitLoss',
+        ]
+        _curr_counts = {}
+        for _rc in _rev_probe_concepts:
+            _u_dict = gaap.get(_rc, {}).get('units', {})
+            for _uk, _uvals in _u_dict.items():
+                if not _uk or _uk.lower() == 'shares' or '/' in _uk:
+                    continue
+                _uk_norm = _norm_currency_code(_uk)
+                _ann_cnt = sum(1 for _it in _uvals if _it.get('form') in ('10-K', '20-F', '40-F', '10-K/A', '20-F/A'))
+                if _ann_cnt > 0:
+                    _curr_counts[_uk_norm] = max(_curr_counts.get(_uk_norm, 0), _ann_cnt)
+        if _curr_counts:
+            _dominant_sec_curr = max(_curr_counts.items(), key=lambda kv: kv[1])[0]
+            # Use dominant currency if none was requested OR if requested currency has < 3 annual filings
+            if not pref_curr or _curr_counts.get(pref_curr, 0) < 3:
+                pref_curr = _dominant_sec_curr
 
         def _pick_unit_items(units_dict, is_eps=False, is_shares=False):
             if not units_dict:
@@ -2696,6 +2724,8 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
             if 'Total Current Liabilities' in df_b.columns and 'Current Liabilities' not in df_b.columns:
                 df_b['Current Liabilities'] = df_b['Total Current Liabilities']
 
+        if pref_curr and not df_fin_sec_a.empty:
+            df_fin_sec_a.attrs["currency_code"] = pref_curr
         return df_fin_sec_a, df_bs_sec_a, df_cf_sec_a, df_fin_sec_q, df_bs_sec_q, df_cf_sec_q
     except Exception:
         return empty, empty, empty, empty, empty, empty
@@ -3991,6 +4021,7 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                 if vals.get("description"):
                     out["longName"] = str(vals["description"])
                     out["shortName"] = str(vals["description"])
+                out["_tv_usd_fields"] = True
                 if vals.get("sector"):
                     _raw_sec = str(vals["sector"])
                     out["sector"] = _tv_sector_map.get(_raw_sec, _raw_sec)
@@ -4511,7 +4542,7 @@ def _fetch_dividends_and_holders(ticker_symbol: str):
 
 
 @st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
-def _cached_dashboard_analytics(ticker_symbol: str, avg_pe_val: float, growth_rate_val: float, discount_rate_val: float, lang: str = "en", _cache_v: int = 21):
+def _cached_dashboard_analytics(ticker_symbol: str, avg_pe_val: float, growth_rate_val: float, discount_rate_val: float, lang: str = "en", _cache_v: int = 22):
     """Cache 9-model valuation, Economic Moat, and Forensic Quality Engine per ticker (0ms on tab switches!)."""
     _df_fin_a, _df_bs_a, _df_cf_a, _df_fin_q, _df_bs_q, _df_cf_q, _hist, _inf = fetch_financial_data(ticker_symbol)
     _vals = calculate_valuations(
@@ -4528,7 +4559,7 @@ def _cached_dashboard_analytics(ticker_symbol: str, avg_pe_val: float, growth_ra
 
 
 @st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 21):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 22):
     import time as _time
 
     stock = yf.Ticker(ticker_symbol)
@@ -4583,13 +4614,13 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 21):
         except Exception:
             return default
 
-    # Wait for fast direct Yahoo chart first (~0.4s), then immediately launch SEC EDGAR in parallel with remaining calls
+    # Wait for fast direct Yahoo chart first (~0.4s), then immediately launch SEC EDGAR in parallel with remaining calls.
+    # Pass preferred_currency=None so SEC EDGAR auto-detects the company's true primary 10Y reporting currency (EUR/TWD/CNY/USD)!
     history, chart_meta = _res_by_deadline(f_chart, (pd.DataFrame(), {}))
-    raw_trade_curr_early = (chart_meta.get("currency") if chart_meta else None) or ("ILA" if ticker_symbol.upper().endswith(".TA") else "USD")
     splits_early = history['Stock Splits'] if (history is not None and not history.empty and 'Stock Splits' in history.columns) else pd.Series(dtype=float)
     f_sec = _ex.submit(
         _fetch_sec_edgar_statements, ticker_symbol, splits_early,
-        _norm_currency_code(raw_trade_curr_early), _sec_cik_map
+        None, _sec_cik_map
     )
 
     financials              = _res_by_deadline(f_fin_a, pd.DataFrame())
@@ -4618,13 +4649,23 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 21):
 
     raw_trade_curr = info.get("currency") or (chart_meta.get("currency") if chart_meta else None) or ("ILA" if ticker_symbol.upper().endswith(".TA") else "USD")
     trade_curr = _norm_currency_code(raw_trade_curr)
-    # Only call _detect_statement_currency for non-USD / international stocks to avoid unnecessary extra HTTP round-trip
-    if info.get("financialCurrency"):
-        raw_fin_curr = info.get("financialCurrency")
-    elif trade_curr == "USD" and "." not in ticker_symbol:
-        raw_fin_curr = "USD"
-    else:
-        raw_fin_curr = _detect_statement_currency(ticker_symbol) or trade_curr
+    # Detect true financial reporting currency without assuming US-listed ADRs report in USD!
+    _yf_stmt_curr = None
+    for _st_df in (financials, balance_sheet, cashflow, quarterly_financials):
+        if _st_df is not None and hasattr(_st_df, "attrs") and _st_df.attrs.get("currency_code"):
+            _yf_stmt_curr = _st_df.attrs["currency_code"]
+            break
+    _sec_stmt_curr = None
+    if _sec_tuple is not None and len(_sec_tuple) >= 1 and _sec_tuple[0] is not None and hasattr(_sec_tuple[0], "attrs"):
+        _sec_stmt_curr = _sec_tuple[0].attrs.get("currency_code")
+
+    raw_fin_curr = (
+        _yf_stmt_curr
+        or _sec_stmt_curr
+        or info.get("financialCurrency")
+        or _detect_statement_currency(ticker_symbol)
+        or trade_curr
+    )
     fin_curr = _norm_currency_code(raw_fin_curr)
 
     df_fin_a = financials.sort_index() if not financials.empty else pd.DataFrame()
@@ -4769,6 +4810,23 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 21):
 
     # ── Fetch live FX rate between financial reporting currency & trading currency ──
     fx_fin_to_trade, _ = get_fx_data(fin_curr, trade_curr)
+    info["_trade_currency"] = trade_curr
+    info["_financial_currency"] = fin_curr
+    info["financialCurrency"] = fin_curr
+    info["_fx_fin_to_trade"] = fx_fin_to_trade
+    # TradingView Scanner returns statement totals (totalRevenue, freeCashflow, totalDebt, totalCash)
+    # already converted into trade_curr (USD). When fin_curr != trade_curr (e.g. SPOT=EUR, TSM=TWD, BABA=CNY),
+    # convert those TradingView totals into fin_curr so calculate_valuations converts everything uniformly once!
+    if info.get("_tv_usd_fields"):
+        info["_trailing_eps_currency"] = trade_curr
+        if fin_curr != trade_curr and fx_fin_to_trade and fx_fin_to_trade > 0:
+            _tv_to_fin = 1.0 / fx_fin_to_trade
+            for _tv_k in ("totalRevenue", "freeCashflow", "totalDebt", "totalCash"):
+                if info.get(_tv_k) is not None and not pd.isna(info.get(_tv_k)):
+                    try:
+                        info[_tv_k] = float(info[_tv_k]) * _tv_to_fin
+                    except Exception:
+                        pass
 
     # ── Fallback `info` population from financial statements when yfinance info is incomplete ──
     try:
