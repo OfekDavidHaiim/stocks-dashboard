@@ -2007,12 +2007,12 @@ def render_ticker_tape():
         unsafe_allow_html=True
     )
 
-def _fetch_statement(ticker_obj, method_name, freq, fallback_attr):
+def _fetch_statement(ticker_obj, method_name, freq, fallback_attr, http_sess=None):
     """
     Fastest-first statement fetcher:
       1. Direct Crumb-free Yahoo fundamentals-timeseries API (~0.25s, immune to yfinance 429/crumb hangs)
-      2. yfinance get_* API (fallback)
-      3. yfinance legacy property (fallback)
+      2. yfinance get_* API (fallback, local only)
+      3. yfinance legacy property (fallback, local only)
     Returns a DataFrame with rows=dates, cols=metrics.
     """
     # 1. Primary: Direct Crumb-free Yahoo fundamentals-timeseries API
@@ -2026,12 +2026,21 @@ def _fetch_statement(ticker_obj, method_name, freq, fallback_attr):
             prefix = "annual" if freq == "yearly" else "quarterly"
             if keys:
                 type_str = ",".join([prefix + k for k in keys])
-                url = (
-                    f"https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{sym}"
-                    f"?symbol={sym}&type={type_str}&period1=1420070400&period2=1900000000"
-                )
-                r = _get_shared_http_session().get(url, timeout=5)
-                if r.status_code == 200:
+                _sess = http_sess or requests
+                _hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+                r = None
+                for _host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
+                    url = (
+                        f"https://{_host}/ws/fundamentals-timeseries/v1/finance/timeseries/{sym}"
+                        f"?symbol={sym}&type={type_str}&period1=1420070400&period2=1900000000"
+                    )
+                    try:
+                        r = _sess.get(url, headers=_hdrs, timeout=4.5)
+                        if r.status_code == 200:
+                            break
+                    except Exception:
+                        continue
+                if r is not None and r.status_code == 200:
                     res = r.json().get("timeseries", {}).get("result", [])
                     cols_dict = {}
                     for item in res:
@@ -2259,7 +2268,7 @@ def _to_fiscal_q_str(e_dt: pd.Timestamp) -> str:
     return ts.to_period('Q').strftime('%YQ%q')
 
 
-def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = None, preferred_currency: str = None):
+def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = None, preferred_currency: str = None, cik_map: dict = None):
     """
     Fetch 10+ years of Annual (10-K/20-F/40-F) and Quarterly (10-Q) financial statements
     from the official SEC EDGAR XBRL API, automatically adjusting historical EPS and
@@ -2270,7 +2279,8 @@ def _fetch_sec_edgar_statements(ticker_symbol: str, splits_series: pd.Series = N
         sym = ticker_symbol.upper().strip()
         if sym.endswith(".TA"):
             return empty, empty, empty, empty, empty, empty
-        cik_map = _get_sec_cik_map()
+        if cik_map is None:
+            cik_map = _get_sec_cik_map()
         cik = cik_map.get(sym)
         if not cik:
             return empty, empty, empty, empty, empty, empty
@@ -3356,16 +3366,25 @@ def _enrich_quarterly_history(ticker_symbol: str, fin_curr: str,
     return df_fin_q.tail(40), df_bs_q.tail(40), df_cf_q.tail(40)
 
 
-def _fetch_direct_yahoo_chart(ticker_symbol: str, range_str: str = "10y"):
+def _fetch_direct_yahoo_chart(ticker_symbol: str, range_str: str = "10y", http_sess=None):
     """
     Fetch daily OHLCV + Dividends + Stock Splits + Chart Meta directly from Yahoo Finance v8 chart API
     without yfinance's getcrumb handshake (immune to YFRateLimitError on getcrumb).
-    Returns (df_history, meta_dict).
+    Tries query2 then query1 automatically. Returns (df_history, meta_dict).
     """
     try:
-        url = f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker_symbol}?range={range_str}&interval=1d&events=div,split"
-        r = _get_shared_http_session().get(url, timeout=5)
-        if r.status_code != 200:
+        _sess = http_sess or requests
+        _hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        r = None
+        for _host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
+            url = f"https://{_host}/v8/finance/chart/{ticker_symbol}?range={range_str}&interval=1d&events=div,split"
+            try:
+                r = _sess.get(url, headers=_hdrs, timeout=4.5)
+                if r.status_code == 200:
+                    break
+            except Exception:
+                continue
+        if r is None or r.status_code != 200:
             return pd.DataFrame(), {}
         res = r.json().get("chart", {}).get("result", [])
         if not res:
@@ -4404,7 +4423,7 @@ def _fetch_nasdaq_institutional_fallback(ticker_symbol: str):
             r = requests.get(
                 f"https://api.nasdaq.com/api/company/{sym.replace('-', '.')}/institutional-holdings?limit=5&type=TOTAL&sortColumn=marketValue&sortOrder=DESC",
                 headers=hdrs,
-                timeout=4.5,
+                timeout=6.0,
             )
             if r.status_code == 200:
                 d = r.json().get("data") or {}
@@ -4492,20 +4511,26 @@ def _fetch_dividends_and_holders(ticker_symbol: str):
 
 
 @st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 20):
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 21):
+    import time as _time
 
     stock = yf.Ticker(ticker_symbol)
+    # Pre-resolve cached resources ON MAIN THREAD before spawning worker threads (prevents Streamlit cache-lock deadlocks!)
+    _shared_sess = _get_shared_http_session()
+    _sec_cik_map = _get_sec_cik_map()
+    _t_start = _time.monotonic()
+    _hard_deadline = _t_start + (7.5 if IS_CLOUD_MODE else 10.0)
 
     def _safe_info():
-        # Primary (both local & cloud!): Single fast pure-requests Yahoo quoteSummary call (~0.2s)
-        # gives 100% identical Valuation inputs, 4-month Analyst Trends, Major Holders & Insiders!
+        if IS_CLOUD_MODE:
+            # On Render, Yahoo getcrumb is blocked — go straight to TradingView (~0.3s)!
+            return _fetch_tradingview_profile(ticker_symbol)
         d = _fetch_yahoo_quote_summary(ticker_symbol)
-        # Enrich any missing fields (or act as full fallback if Yahoo crumb is blocked) via TradingView (~0.3s)
         if not d.get("beta") or not d.get("industry") or not d.get("fullTimeEmployees") or not d.get("targetMeanPrice"):
             tv_p = _fetch_tradingview_profile(ticker_symbol)
             for k, v in tv_p.items():
                 d.setdefault(k, v)
-        if not IS_CLOUD_MODE and (not d.get("sector") or not d.get("freeCashflow")):
+        if not d.get("sector") or not d.get("freeCashflow"):
             try:
                 yf_i = dict(stock.info) if stock.info else {}
                 for k, v in yf_i.items():
@@ -4515,49 +4540,53 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 20):
         return d
 
     def _safe_chart():
-        h, m = _fetch_direct_yahoo_chart(ticker_symbol, range_str="10y")
+        h, m = _fetch_direct_yahoo_chart(ticker_symbol, range_str="10y", http_sess=_shared_sess)
         if h is None or h.empty:
-            for r_str in ["max", "5y", "1y"]:
-                h, m = _fetch_direct_yahoo_chart(ticker_symbol, range_str=r_str)
+            for r_str in ["5y", "1y"]:
+                h, m = _fetch_direct_yahoo_chart(ticker_symbol, range_str=r_str, http_sess=_shared_sess)
                 if h is not None and not h.empty:
                     break
         return h, m
 
-    # Wave 1: Launch Yahoo direct calls + TradingView profile in parallel; as soon as chart
-    # returns (~0.4s), launch SEC EDGAR in parallel with the remaining calls!
+    # Wave 1: Launch all Yahoo direct calls + TradingView profile in parallel; zero st.cache_* calls in worker threads!
     _ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
-    f_fin_a = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "yearly",    "financials")
-    f_bs_a  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "yearly",    "balance_sheet")
-    f_cf_a  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "yearly",    "cashflow")
-    f_fin_q = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "quarterly", "quarterly_financials")
-    f_bs_q  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "quarterly", "quarterly_balance_sheet")
-    f_cf_q  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "quarterly", "quarterly_cashflow")
+    f_fin_a = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "yearly",    "financials",              _shared_sess)
+    f_bs_a  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "yearly",    "balance_sheet",           _shared_sess)
+    f_cf_a  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "yearly",    "cashflow",                _shared_sess)
+    f_fin_q = _ex.submit(_fetch_statement, stock, "get_income_stmt",   "quarterly", "quarterly_financials",    _shared_sess)
+    f_bs_q  = _ex.submit(_fetch_statement, stock, "get_balance_sheet", "quarterly", "quarterly_balance_sheet", _shared_sess)
+    f_cf_q  = _ex.submit(_fetch_statement, stock, "get_cash_flow",     "quarterly", "quarterly_cashflow",      _shared_sess)
     f_chart = _ex.submit(_safe_chart)
     f_info  = _ex.submit(_safe_info)
 
-    def _res(fut, default, timeout_sec=5.0):
+    def _res_by_deadline(fut, default):
+        rem = max(0.05, _hard_deadline - _time.monotonic())
         try:
-            return fut.result(timeout=timeout_sec)
+            return fut.result(timeout=rem)
         except Exception:
             return default
 
-    # Wait for fast direct Yahoo chart first (~0.4s) so we can launch SEC EDGAR immediately in parallel
-    history, chart_meta = _res(f_chart, (pd.DataFrame(), {}), 5.0)
+    # Wait for fast direct Yahoo chart first (~0.4s), then immediately launch SEC EDGAR in parallel with remaining calls
+    history, chart_meta = _res_by_deadline(f_chart, (pd.DataFrame(), {}))
     raw_trade_curr_early = (chart_meta.get("currency") if chart_meta else None) or ("ILA" if ticker_symbol.upper().endswith(".TA") else "USD")
     splits_early = history['Stock Splits'] if (history is not None and not history.empty and 'Stock Splits' in history.columns) else pd.Series(dtype=float)
-    f_sec = _ex.submit(_fetch_sec_edgar_statements, ticker_symbol, splits_early, _norm_currency_code(raw_trade_curr_early))
+    f_sec = _ex.submit(
+        _fetch_sec_edgar_statements, ticker_symbol, splits_early,
+        _norm_currency_code(raw_trade_curr_early), _sec_cik_map
+    )
 
-    financials              = _res(f_fin_a, pd.DataFrame(), 5.0)
-    balance_sheet           = _res(f_bs_a,  pd.DataFrame(), 5.0)
-    cashflow                = _res(f_cf_a,  pd.DataFrame(), 5.0)
-    quarterly_financials    = _res(f_fin_q, pd.DataFrame(), 5.0)
-    quarterly_balance_sheet = _res(f_bs_q,  pd.DataFrame(), 5.0)
-    quarterly_cashflow      = _res(f_cf_q,  pd.DataFrame(), 5.0)
-    info                    = _res(f_info,  {}, 4.0)
-    _sec_tuple              = _res(f_sec,   None, 6.0)
+    financials              = _res_by_deadline(f_fin_a, pd.DataFrame())
+    balance_sheet           = _res_by_deadline(f_bs_a,  pd.DataFrame())
+    cashflow                = _res_by_deadline(f_cf_a,  pd.DataFrame())
+    quarterly_financials    = _res_by_deadline(f_fin_q, pd.DataFrame())
+    quarterly_balance_sheet = _res_by_deadline(f_bs_q,  pd.DataFrame())
+    quarterly_cashflow      = _res_by_deadline(f_cf_q,  pd.DataFrame())
+    info                    = _res_by_deadline(f_info,  {})
+    _sec_tuple              = _res_by_deadline(f_sec,   None)
     _ex.shutdown(wait=False)
 
-    if history is None or history.empty:
+    # Never run slow 5x yfinance history fallback loop in cloud mode (causes 100s hangs!)
+    if (history is None or history.empty) and not IS_CLOUD_MODE:
         for p in ["10y", "max", "5y", "1y", "6m"]:
             try:
                 h = stock.history(period=p, auto_adjust=False)
@@ -4625,26 +4654,21 @@ def fetch_financial_data(ticker_symbol: str, _cache_v: int = 20):
         except Exception:
             pass
 
-    # ── Enrich with 10-Year SEC EDGAR Financial Statements (already fetched in parallel!) ──
+    # ── Enrich with 10-Year SEC EDGAR Financial Statements (already fetched in parallel — never retry synchronously!) ──
     ref_sh = 0.0
     try:
         ref_sh = float(_get_effective_shares(info) or 0.0)
         if _sec_tuple is not None:
             sec_fin_a, sec_bs_a, sec_cf_a, sec_fin_q, sec_bs_q, sec_cf_q = _sec_tuple
-        else:
-            splits_s = history['Stock Splits'] if (history is not None and not history.empty and 'Stock Splits' in history.columns) else pd.Series(dtype=float)
-            sec_fin_a, sec_bs_a, sec_cf_a, sec_fin_q, sec_bs_q, sec_cf_q = _fetch_sec_edgar_statements(
-                ticker_symbol, splits_s, preferred_currency=fin_curr
+            sec_fin_a, sec_fin_q = _normalize_sec_adr_shares(
+                sec_fin_a, sec_fin_q, df_fin_a, df_fin_q, ref_shares=ref_sh if ref_sh > 1 else None
             )
-        sec_fin_a, sec_fin_q = _normalize_sec_adr_shares(
-            sec_fin_a, sec_fin_q, df_fin_a, df_fin_q, ref_shares=ref_sh if ref_sh > 1 else None
-        )
-        df_fin_a = _merge_sec_with_yf(df_fin_a, sec_fin_a, max_periods=10)
-        df_bs_a  = _merge_sec_with_yf(df_bs_a,  sec_bs_a,  max_periods=10)
-        df_cf_a  = _merge_sec_with_yf(df_cf_a,  sec_cf_a,  max_periods=10)
-        df_fin_q = _merge_sec_with_yf(df_fin_q, sec_fin_q, max_periods=40)
-        df_bs_q  = _merge_sec_with_yf(df_bs_q,  sec_bs_q,  max_periods=40)
-        df_cf_q  = _merge_sec_with_yf(df_cf_q,  sec_cf_q,  max_periods=40)
+            df_fin_a = _merge_sec_with_yf(df_fin_a, sec_fin_a, max_periods=10)
+            df_bs_a  = _merge_sec_with_yf(df_bs_a,  sec_bs_a,  max_periods=10)
+            df_cf_a  = _merge_sec_with_yf(df_cf_a,  sec_cf_a,  max_periods=10)
+            df_fin_q = _merge_sec_with_yf(df_fin_q, sec_fin_q, max_periods=40)
+            df_bs_q  = _merge_sec_with_yf(df_bs_q,  sec_bs_q,  max_periods=40)
+            df_cf_q  = _merge_sec_with_yf(df_cf_q,  sec_cf_q,  max_periods=40)
     except Exception:
         pass
 
@@ -7153,7 +7177,7 @@ if st.session_state.page_selector == "Dashboard":
         st.title(tr("page_title"))
 
     with st.form("ticker_search_form", clear_on_submit=False):
-        _tf_c1, _tf_c2 = st.columns([5, 1])
+        _tf_c1, _tf_c2 = st.columns([4, 1.3])
         _typed_ticker = _tf_c1.text_input(
             tr("ticker_input_placeholder"),
             value=st.session_state.selected_ticker,
