@@ -3024,7 +3024,7 @@ def _fetch_stockanalysis_quarterly(ticker_symbol: str, fin_curr: str,
     sa_fin_q = pd.DataFrame()
     for base in base_urls:
         try:
-            r = requests.get(f"{base}/financials/?p=quarterly", headers=headers, timeout=10)
+            r = requests.get(f"{base}/financials/?p=quarterly", headers=headers, timeout=4)
             if r.status_code == 200:
                 parsed = _parse_sa_page(r.text, fin_spec)
                 if not parsed.empty:
@@ -3044,7 +3044,7 @@ def _fetch_stockanalysis_quarterly(ticker_symbol: str, fin_curr: str,
         ("/financials/cash-flow-statement/?p=quarterly", cf_spec, "cf"),
     ):
         try:
-            r = requests.get(f"{winning_base}{path_suffix}", headers=headers, timeout=10)
+            r = requests.get(f"{winning_base}{path_suffix}", headers=headers, timeout=4)
             if r.status_code == 200:
                 parsed = _parse_sa_page(r.text, spec)
                 if assign_target == "bs":
@@ -3107,7 +3107,7 @@ def _fetch_tradingview_quarterly(ticker_symbol: str, fin_curr: str,
                     "range": [0, 3],
                 },
                 headers=headers,
-                timeout=10,
+                timeout=4,
             )
             if resp.status_code == 200:
                 items = resp.json().get("data", [])
@@ -3263,11 +3263,11 @@ def _enrich_quarterly_history(ticker_symbol: str, fin_curr: str,
         ]
         return min(counts)
 
-    # Only trigger slow external StockAnalysis / TradingView scrapers when core quarterly
+    # Only trigger external StockAnalysis / TradingView scrapers when core quarterly
     # Revenue history is genuinely sparse (< 8 quarters, e.g. foreign/TASE tickers).
-    # US tickers already have full 10-year quarterly history from Yahoo + SEC EDGAR.
+    # In cloud mode, skip the slow 3-page StockAnalysis HTML scrape for US stocks and use fast TradingView only.
     _rev_q_count = _col_count(df_fin_q, "Total Revenue")
-    if _rev_q_count < 8:
+    if _rev_q_count < 8 and not (IS_CLOUD_MODE and "." not in ticker_symbol):
         try:
             sa_fin_q, sa_bs_q, sa_cf_q = _fetch_stockanalysis_quarterly(
                 ticker_symbol, fin_curr, ref_fin_q=df_fin_q, ref_shares=ref_shares
@@ -4508,6 +4508,23 @@ def _fetch_dividends_and_holders(ticker_symbol: str):
     res = (_wait(f_div, 3.5), _wait(f_mh, 3.5), _wait(f_ins, 3.5))
     _ex.shutdown(wait=False)
     return res
+
+
+@st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
+def _cached_dashboard_analytics(ticker_symbol: str, avg_pe_val: float, growth_rate_val: float, discount_rate_val: float, lang: str = "en", _cache_v: int = 21):
+    """Cache 9-model valuation, Economic Moat, and Forensic Quality Engine per ticker (0ms on tab switches!)."""
+    _df_fin_a, _df_bs_a, _df_cf_a, _df_fin_q, _df_bs_q, _df_cf_q, _hist, _inf = fetch_financial_data(ticker_symbol)
+    _vals = calculate_valuations(
+        _inf, _df_fin_a, avg_pe_val, growth_rate_val, discount_rate_val,
+        terminal_growth=2.5, use_wacc=True,
+        df_bs=_df_bs_a, df_cf=_df_cf_a, history=_hist
+    )
+    _moat = compute_moat_score(_inf)
+    _for = compute_forensic_analysis(
+        ticker_symbol, _inf, _df_fin_a, _df_bs_a, _df_cf_a,
+        valuations=_vals, moat=_moat, lang=lang
+    )
+    return _vals, _moat, _for
 
 
 @st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
@@ -7319,11 +7336,10 @@ if st.session_state.page_selector == "Dashboard":
                 growth_rate = implied_5y_growth if implied_5y_growth and implied_5y_growth > 0 else 10.0
                 discount_rate = 10.0
 
-                # Valuations are calculated using the 9-model consensus (DCF-20, DFCF-20, DNI-20, DFCF-Terminal, Mean PS, Mean PE, Mean PB, PSG, PEG)
-                valuations = calculate_valuations(
-                    info, df_fin_a, avg_pe, growth_rate, discount_rate,
-                    terminal_growth=2.5, use_wacc=True,
-                    df_bs=df_bs_a, df_cf=df_cf_a, history=history
+                # Cached 9-model valuation + Economic Moat + Forensic Quality (instant 0ms on tab switches & warm reloads!)
+                valuations, moat, _cached_forensic = _cached_dashboard_analytics(
+                    ticker_input, float(avg_pe), float(growth_rate), float(discount_rate),
+                    lang=st.session_state.language
                 )
 
 
@@ -7355,8 +7371,7 @@ if st.session_state.page_selector == "Dashboard":
                 </div>
                 """, unsafe_allow_html=True)
 
-                # --- Economic Moat Card ---
-                moat = compute_moat_score(info)
+                # --- Economic Moat Card (cached) ---
                 moat_score = moat["score"]
                 moat_color = moat["color"]
                 moat_icon  = moat["icon"]
@@ -7427,12 +7442,9 @@ if st.session_state.page_selector == "Dashboard":
                 )
                 st.markdown(_moat_html, unsafe_allow_html=True)
 
-                # --- Forensic Quality, Master Conviction Score (0-100) & Institutional Investment Memo ---
+                # --- Forensic Quality, Master Conviction Score (0-100) & Institutional Investment Memo (cached) ---
                 try:
-                    forensic = compute_forensic_analysis(
-                        ticker_input, info, df_fin_a, df_bs_a, df_cf_a,
-                        valuations=valuations, moat=moat, lang=st.session_state.language
-                    )
+                    forensic = _cached_forensic
                     _fm_sc = forensic["master_score"]
                     _fm_gr = forensic["grade"]
                     _fm_col = forensic["master_color"]
