@@ -191,15 +191,23 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
         f"### 🔥 {'Screener 2.0 — מפת חום (Heatmap), פילטרים חכמים וצייד מציאות' if is_he else 'Screener 2.0 — Interactive Market Heatmap, Legend Presets & Bargain Hunter'}"
     )
 
-    v2_tabs = st.tabs([
-        "🗺️ " + ("מפת חום אינטראקטיבית (Finviz Heatmap)" if is_he else "Interactive Sector Heatmap (Treemap)"),
-        "🎯 " + ("פילטרים חכמים + Presets של אגדות השקעה" if is_he else "Smart Filters, Legend Presets & Bargain Hunter"),
-    ])
+    _v2_opts = {
+        "heatmap": "🗺️ " + ("מפת חום אינטראקטיבית (Finviz Heatmap)" if is_he else "Interactive Sector Heatmap (Treemap)"),
+        "presets": "🎯 " + ("פילטרים חכמים + Presets של אגדות השקעה" if is_he else "Smart Filters, Legend Presets & Bargain Hunter"),
+    }
+    _v2_active = st.radio(
+        "Screener V2 View",
+        options=list(_v2_opts.keys()),
+        format_func=lambda k: _v2_opts[k],
+        horizontal=True,
+        key="screener_v2_active_tab",
+        label_visibility="collapsed",
+    )
 
     # =========================================================================
     # V2 TAB 1: INTERACTIVE FINVIZ-STYLE TREEMAP HEATMAP
     # =========================================================================
-    with v2_tabs[0]:
+    if _v2_active == "heatmap":
         hm_c1, hm_c2 = st.columns([2, 1.5])
         color_options = {
             "composite_score": ("ציון איכות כולל (0–100)" if is_he else "Composite Quality Score (0–100)"),
@@ -320,7 +328,7 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
     # =========================================================================
     # V2 TAB 2: LEGEND PRESETS + MULTI-FILTER SLIDERS + QUADRANT CHART
     # =========================================================================
-    with v2_tabs[1]:
+    elif _v2_active == "presets":
         st.markdown(f"#### 🏆 {'בחר אסטרטגיית אגדות השקעה (Presets בלחיצה אחת)' if is_he else 'One-Click Investing Legend Presets'}")
 
         if "scr_preset" not in st.session_state:

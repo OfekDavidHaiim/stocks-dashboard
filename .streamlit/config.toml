@@ -10,6 +10,7 @@ font = "sans serif"
 headless = true
 enableCORS = false
 enableXsrfProtection = false
+enableStaticServing = true
 maxUploadSize = 25
 
 [browser]

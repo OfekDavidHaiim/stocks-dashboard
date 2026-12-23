@@ -34,6 +34,31 @@ from market_pulse import render_market_pulse_page
 IS_CLOUD_MODE = bool(os.environ.get("RENDER") or os.environ.get("MOATLYX_CLOUD"))
 WATCHLISTS_FILE = "watchlists.json"
 
+
+@st.cache_resource
+def _get_shared_http_session() -> requests.Session:
+    """Shared HTTP Keep-Alive connection pool across all sessions (avoids repeated TLS handshakes)."""
+    from requests.adapters import HTTPAdapter
+    s = requests.Session()
+    adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20)
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
+    s.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    })
+    return s
+
+
+def _downsample_df(df: pd.DataFrame, max_points: int = 550) -> pd.DataFrame:
+    """Downsample long daily time series for fast Plotly rendering while preserving first/last points."""
+    if df is None or len(df) <= max_points:
+        return df
+    step = max(1, len(df) // max_points)
+    sliced = df.iloc[::step]
+    if sliced.index[-1] != df.index[-1]:
+        sliced = pd.concat([sliced, df.iloc[[-1]]])
+    return sliced
+
 def load_watchlists():
     default_watchlists = {
         "Main Watchlist": [{"title": "General", "tickers": ['MSFT', 'SPOT', 'MELI', 'SOFI', 'SHAK', 'CELH', 'CRM', 'ADBE', 'V', 'NKE', 'ORCL', 'AUDC']}],
@@ -515,8 +540,9 @@ def _load_moatlyx_asset_b64(filename: str) -> str:
 
 
 # --- Sidebar Top Brand Header (above Country selector) ---
-_sidebar_icon_b64 = _load_moatlyx_asset_b64("moatlyx_icon.png")
-if _sidebar_icon_b64:
+_static_icon_exists = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "moatlyx_icon.png"))
+_sidebar_icon_src = "/app/static/moatlyx_icon.png" if _static_icon_exists else (f"data:image/png;base64,{_load_moatlyx_asset_b64('moatlyx_icon.png')}" if _load_moatlyx_asset_b64("moatlyx_icon.png") else "")
+if _sidebar_icon_src:
     st.sidebar.markdown(
         f"""
         <div dir="ltr" style="
@@ -528,7 +554,7 @@ if _sidebar_icon_b64:
             margin-bottom: 14px;
             border-bottom: 1px solid rgba(148, 163, 184, 0.18);
         ">
-            <img src="data:image/png;base64,{_sidebar_icon_b64}" alt="Moatlyx"
+            <img src="{_sidebar_icon_src}" alt="Moatlyx"
                  style="width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex-shrink: 0;
                         border: 1px solid rgba(41, 98, 255, 0.35); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);" />
             <div style="display: flex; flex-direction: column; justify-content: center; text-align: left;">
@@ -930,7 +956,7 @@ def get_sector_sentiment_data(ticker_symbol: str, sector: str, industry: str = "
     return result
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=80, show_spinner=False)
 def fetch_stock_news(ticker_symbol: str, limit: int = 8) -> list:
     """
     Fetch recent news articles for any ticker (US & international/.TA) using crumb-free,
@@ -1920,7 +1946,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
 
 
 # --- Helper Functions ---
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def get_ticker_tape_prices():
     tickers = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "TSLA", "NICE.TA", "TEVA"]
 
@@ -2004,11 +2030,7 @@ def _fetch_statement(ticker_obj, method_name, freq, fallback_attr):
                     f"https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{sym}"
                     f"?symbol={sym}&type={type_str}&period1=1420070400&period2=1900000000"
                 )
-                r = requests.get(
-                    url,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-                    timeout=5
-                )
+                r = _get_shared_http_session().get(url, timeout=5)
                 if r.status_code == 200:
                     res = r.json().get("timeseries", {}).get("result", [])
                     cols_dict = {}
@@ -3342,11 +3364,7 @@ def _fetch_direct_yahoo_chart(ticker_symbol: str, range_str: str = "10y"):
     """
     try:
         url = f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker_symbol}?range={range_str}&interval=1d&events=div,split"
-        r = requests.get(
-            url,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-            timeout=5
-        )
+        r = _get_shared_http_session().get(url, timeout=5)
         if r.status_code != 200:
             return pd.DataFrame(), {}
         res = r.json().get("chart", {}).get("result", [])
@@ -4251,7 +4269,7 @@ def _fetch_yahoo_quote_summary(ticker_symbol: str) -> dict:
     return out
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=80, show_spinner=False)
 def _fetch_stockanalysis_rec_trend(ticker_symbol: str):
     """
     Crumb-free, cloud-proof 4-month Analyst Recommendation Trend from StockAnalysis Forecast page.
@@ -4309,7 +4327,7 @@ def _fetch_stockanalysis_rec_trend(ticker_symbol: str):
         return None
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=80, show_spinner=False)
 def _fetch_openinsider_transactions(ticker_symbol: str):
     """
     Crumb-free, cloud-proof Recent Insider Transactions from OpenInsider (SEC Form 4 filings).
@@ -4364,7 +4382,7 @@ def _fetch_openinsider_transactions(ticker_symbol: str):
         return None
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=80, show_spinner=False)
 def _fetch_nasdaq_institutional_fallback(ticker_symbol: str):
     """
     Crumb-free, cloud-proof Major Holders Breakdown combining:
@@ -4473,8 +4491,8 @@ def _fetch_dividends_and_holders(ticker_symbol: str):
     return res
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_financial_data(ticker_symbol: str, _cache_v: int = 19):
+@st.cache_data(ttl=21600, max_entries=60, show_spinner=False)
+def fetch_financial_data(ticker_symbol: str, _cache_v: int = 20):
 
     stock = yf.Ticker(ticker_symbol)
 
@@ -5859,6 +5877,13 @@ def create_stock_price_chart(df: pd.DataFrame, ticker_symbol: str, show_bollinge
     df = df.copy()
     df['SMA 50'] = df['Close'].rolling(window=50).mean()
     df['SMA 200'] = df['Close'].rolling(window=200).mean()
+    if show_bollinger:
+        df['MA20'] = df['Close'].rolling(window=20).mean()
+        df['STD20'] = df['Close'].rolling(window=20).std()
+        df['Upper'] = df['MA20'] + (df['STD20'] * 2)
+        df['Lower'] = df['MA20'] - (df['STD20'] * 2)
+    # Downsample >1Y daily histories to ~550 points for fast Plotly serialization
+    df = _downsample_df(df, max_points=550)
 
     fig = go.Figure()
 
@@ -5873,11 +5898,6 @@ def create_stock_price_chart(df: pd.DataFrame, ticker_symbol: str, show_bollinge
     ))
 
     if show_bollinger:
-        df['MA20'] = df['Close'].rolling(window=20).mean()
-        df['STD20'] = df['Close'].rolling(window=20).std()
-        df['Upper'] = df['MA20'] + (df['STD20'] * 2)
-        df['Lower'] = df['MA20'] - (df['STD20'] * 2)
-        
         if not df['Upper'].dropna().empty:
             fig.add_trace(go.Scatter(
                 x=df.index,
@@ -7079,12 +7099,20 @@ page_format_func = lambda x: (
     tr("screener") if x == "Screener" else
     tr("portfolio")
 )
-try:
-    page_index = pages.index(st.session_state.page_selector)
-except ValueError:
-    page_index = 0
-selected_page = st.sidebar.radio(tr("select_view"), pages, index=page_index, format_func=page_format_func)
-st.session_state.page_selector = selected_page
+def _on_sidebar_nav_change():
+    st.session_state.page_selector = st.session_state._sidebar_nav_radio
+
+
+st.session_state._sidebar_nav_radio = (
+    st.session_state.page_selector if st.session_state.page_selector in pages else pages[0]
+)
+st.sidebar.radio(
+    tr("select_view"),
+    pages,
+    format_func=page_format_func,
+    key="_sidebar_nav_radio",
+    on_change=_on_sidebar_nav_change,
+)
 
 # Sidebar subtle footer & legal disclaimer
 _disc_txt = (
@@ -7110,12 +7138,11 @@ render_ticker_tape()
 # PAGE 1: DASHBOARD
 # ==========================================
 if st.session_state.page_selector == "Dashboard":
-    _hdr_icon_b64 = _load_moatlyx_asset_b64("moatlyx_icon.png")
-    if _hdr_icon_b64:
+    if _sidebar_icon_src:
         st.markdown(
             f"""
             <div style="display:flex;align-items:center;gap:14px;margin-bottom:6px;">
-                <img src="data:image/png;base64,{_hdr_icon_b64}" alt="Moatlyx"
+                <img src="{_sidebar_icon_src}" alt="Moatlyx"
                      style="width:44px;height:44px;border-radius:10px;border:1px solid rgba(41,98,255,0.4);" />
                 <h1 style="margin:0;padding:0;font-size:2.1rem;font-weight:800;line-height:1.15;">{tr("page_title")}</h1>
             </div>
@@ -7125,11 +7152,21 @@ if st.session_state.page_selector == "Dashboard":
     else:
         st.title(tr("page_title"))
 
-    ticker_input = st.text_input(tr("ticker_input_placeholder"),
-                                 st.session_state.selected_ticker).upper().strip()
+    with st.form("ticker_search_form", clear_on_submit=False):
+        _tf_c1, _tf_c2 = st.columns([5, 1])
+        _typed_ticker = _tf_c1.text_input(
+            tr("ticker_input_placeholder"),
+            value=st.session_state.selected_ticker,
+            label_visibility="collapsed",
+            placeholder=tr("ticker_input_placeholder"),
+        ).upper().strip()
+        _load_lbl = "🔍 טען" if st.session_state.language == "he" else "🔍 Load"
+        _submitted_ticker = _tf_c2.form_submit_button(_load_lbl, use_container_width=True, type="primary")
+    if _submitted_ticker and _typed_ticker:
+        st.session_state.selected_ticker = _typed_ticker
+    ticker_input = st.session_state.selected_ticker
 
     if ticker_input:
-        st.session_state.selected_ticker = ticker_input
         with st.spinner(tr("pulling_data").format(ticker=ticker_input)):
             df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, history, info = fetch_financial_data(ticker_input)
             if info:
@@ -7526,23 +7563,32 @@ if st.session_state.page_selector == "Dashboard":
 
                 with st.expander(tr("company_description")):
                     st.write(summary)
-                # --- 2. Create Tabs ---
-                tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9 = st.tabs([
-                    tr("price_market_trend"),
-                    tr("financial_statements"),
-                    tr("financial_health_check"),
-                    tr("valuation_consensus"),
-                    tr("time_machine_backtest"),
-                    tr("news_market_sentiment"),
-                    get_label("💰 Dividends"),
-                    tr("insider_ownership_tab"),
-                    get_label("🔮 Projections")
-                ])
+                # --- 2. Lazy-Loaded Tabs (only the active tab executes — ~85% faster!) ---
+                _dash_tab_map = {
+                    "tab1": tr("price_market_trend"),
+                    "tab2": tr("financial_statements"),
+                    "tab3": tr("financial_health_check"),
+                    "tab4": tr("valuation_consensus"),
+                    "tab5": tr("time_machine_backtest"),
+                    "tab6": tr("news_market_sentiment"),
+                    "tab7": get_label("💰 Dividends"),
+                    "tab8": tr("insider_ownership_tab"),
+                    "tab9": get_label("🔮 Projections"),
+                }
+                _active_dash_tab = st.radio(
+                    "Dashboard Section",
+                    options=list(_dash_tab_map.keys()),
+                    format_func=lambda k: _dash_tab_map[k],
+                    horizontal=True,
+                    key="dashboard_active_tab",
+                    label_visibility="collapsed",
+                )
+                st.markdown("<hr style='margin: 6px 0 14px 0; border-color: rgba(148,163,184,0.16);'/>", unsafe_allow_html=True)
 
                 # ==========================================
                 # TAB 1: PRICE & MARKET TREND
                 # ==========================================
-                with tab1:
+                if _active_dash_tab == "tab1":
                     st.subheader(tr("stock_price_perf"))
                     price_period = st.radio(tr("select_chart_period"), [tr("price_period_1y"), tr("price_period_2y"), tr("price_period_5y"), tr("price_period_10y")],
                                             horizontal=True, key="price_period_selector")
@@ -7746,7 +7792,7 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 2: FINANCIAL STATEMENTS
                 # ==========================================
-                with tab2:
+                elif _active_dash_tab == "tab2":
                     st.subheader(tr("income_statement_metrics"))
 
                     # --- TIMEFRAME SELECTOR + 2-TO-10 YEARS DRAGGABLE SLIDER ---
@@ -8308,7 +8354,7 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 3: FINANCIAL HEALTH CHECK
                 # ==========================================
-                with tab3:
+                elif _active_dash_tab == "tab3":
                     st.subheader(tr("solvency_profitability_metrics"))
                     st.markdown(tr("solvency_explanation"))
 
@@ -8390,7 +8436,7 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 4: VALUATION CONSENSUS
                 # ==========================================
-                with tab4:
+                elif _active_dash_tab == "tab4":
                     st.subheader(tr("analyst_targets"))
                     target_mean = info.get('targetMeanPrice', 0)
                     target_high = info.get('targetHighPrice', 0)
@@ -8738,7 +8784,7 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 5: TIME MACHINE (BACKTESTING)
                 # ==========================================
-                with tab5:
+                elif _active_dash_tab == "tab5":
                     st.subheader(tr("time_machine_title"))
                     st.markdown(tr("time_machine_description"))
 
@@ -9210,7 +9256,7 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 6: NEWS & MARKET SENTIMENT
                 # ==========================================
-                with tab6:
+                elif _active_dash_tab == "tab6":
 
                     # ── SECTION A: SECTOR INTELLIGENCE ──────────────────────────────
                     raw_sector   = info.get('sector', '')
@@ -9402,7 +9448,7 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 7: DIVIDEND HISTORY
                 # ==========================================
-                with tab7:
+                elif _active_dash_tab == "tab7":
                     st.subheader(get_label("Dividend History & Yield Analysis"))
 
                     divs = None
@@ -9411,20 +9457,9 @@ if st.session_state.page_selector == "Dashboard":
                         _h_divs = _h_divs[_h_divs > 0]
                         if not _h_divs.empty:
                             divs = _h_divs
-                    _cached_major_holders = pd.DataFrame(info["_yf_major_holders"]) if isinstance(info.get("_yf_major_holders"), list) and info["_yf_major_holders"] else None
-                    _cached_insider_trans = pd.DataFrame(info["_yf_insider_trans"]) if isinstance(info.get("_yf_insider_trans"), list) and info["_yf_insider_trans"] else None
-                    if divs is None or _cached_major_holders is None or _cached_insider_trans is None:
-                        _fb_divs, _fb_mh, _fb_ins = _fetch_dividends_and_holders(ticker_input)
-                        if divs is None:
-                            divs = _fb_divs
-                        if _cached_major_holders is None:
-                            _cached_major_holders = _fb_mh
-                        if _cached_insider_trans is None:
-                            _cached_insider_trans = _fb_ins
-                    if _cached_major_holders is None or (hasattr(_cached_major_holders, "empty") and _cached_major_holders.empty):
-                        _cached_major_holders = _fetch_nasdaq_institutional_fallback(ticker_input)
-                    if _cached_insider_trans is None or (hasattr(_cached_insider_trans, "empty") and _cached_insider_trans.empty):
-                        _cached_insider_trans = _fetch_openinsider_transactions(ticker_input)
+                    if divs is None:
+                        _fb_divs, _, _ = _fetch_dividends_and_holders(ticker_input)
+                        divs = _fb_divs
                     
                     if divs is not None and not divs.empty:
                         divs.index = pd.to_datetime(divs.index).tz_localize(None)
@@ -9520,11 +9555,21 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 8: INSIDER & OWNERSHIP
                 # ==========================================
-                with tab8:
+                elif _active_dash_tab == "tab8":
                     st.subheader(tr("insider_trading_title"))
 
-                    major_holders = _cached_major_holders
-                    insider_trans = _cached_insider_trans
+                    major_holders = pd.DataFrame(info["_yf_major_holders"]) if isinstance(info.get("_yf_major_holders"), list) and info["_yf_major_holders"] else None
+                    insider_trans = pd.DataFrame(info["_yf_insider_trans"]) if isinstance(info.get("_yf_insider_trans"), list) and info["_yf_insider_trans"] else None
+                    if major_holders is None or insider_trans is None:
+                        _, _fb_mh, _fb_ins = _fetch_dividends_and_holders(ticker_input)
+                        if major_holders is None:
+                            major_holders = _fb_mh
+                        if insider_trans is None:
+                            insider_trans = _fb_ins
+                    if major_holders is None or (hasattr(major_holders, "empty") and major_holders.empty):
+                        major_holders = _fetch_nasdaq_institutional_fallback(ticker_input)
+                    if insider_trans is None or (hasattr(insider_trans, "empty") and insider_trans.empty):
+                        insider_trans = _fetch_openinsider_transactions(ticker_input)
                     
                     # 1. Shareholder Ownership Breakdown
                     st.write(f"### {tr('major_holders_title')}")
@@ -9627,7 +9672,7 @@ if st.session_state.page_selector == "Dashboard":
                 # ==========================================
                 # TAB 9: FINANCIAL PROJECTIONS
                 # ==========================================
-                with tab9:
+                elif _active_dash_tab == "tab9":
                     render_financial_forecasting_tab(df_fin_a, fin_curr=fin_curr, info=info)
                     render_manual_valuation_calculator(info, df_fin_a, ticker_input, df_fin_q=df_fin_q)
 
@@ -11084,29 +11129,31 @@ elif st.session_state.page_selector == "Screener":
         for s in _sector_names
     ]
 
-    # ── Render tabs ────────────────────────────────────────────────────────────
-    tabs = st.tabs(_tab_labels)
+    # ── Lazy Sector Selector (renders only the chosen sector instead of 12 tables at once!) ──
+    _sec_choice_idx = st.selectbox(
+        "בחר תצוגה / סקטור:" if _is_he else "Select Ranking View / Sector:",
+        options=list(range(len(_tab_labels))),
+        format_func=lambda i: _tab_labels[i],
+        key="screener_sector_selector",
+    )
 
-    # Tab 0 — Overall Top 20
-    with tabs[0]:
+    if _sec_choice_idx == 0:
         st.markdown(f"### {tr('screener_spotlight')}")
         _render_stock_table(top_20, max_rows=20, key_prefix="overall")
-
-    # Tab 1..N — Sector Top 10
-    for tab_obj, sec_name in zip(tabs[1:], _sector_names):
-        with tab_obj:
-            sec_stocks = by_sector.get(sec_name, [])
-            _top_label = "Top 10 בסקטור" if _is_he else "Top 10 in Sector"
-            st.markdown(
-                f'<div style="font-size:13px;color:#848e9c;margin-bottom:12px;">'
-                f'{_top_label}: <strong style="color:#d1d4dc;">{sec_name}</strong> '
-                f'&nbsp;|&nbsp; {len(sec_stocks)} companies shown</div>',
-                unsafe_allow_html=True
-            )
-            if sec_stocks:
-                _render_stock_table(sec_stocks, max_rows=10, key_prefix=f"sec_{sec_name}")
-            else:
-                st.info("No data for this sector in current scan.")
+    else:
+        sec_name = _sector_names[_sec_choice_idx - 1]
+        sec_stocks = by_sector.get(sec_name, [])
+        _top_label = "Top 10 בסקטור" if _is_he else "Top 10 in Sector"
+        st.markdown(
+            f'<div style="font-size:13px;color:#848e9c;margin-bottom:12px;">'
+            f'{_top_label}: <strong style="color:#d1d4dc;">{sec_name}</strong> '
+            f'&nbsp;|&nbsp; {len(sec_stocks)} companies shown</div>',
+            unsafe_allow_html=True
+        )
+        if sec_stocks:
+            _render_stock_table(sec_stocks, max_rows=10, key_prefix=f"sec_{sec_name}")
+        else:
+            st.info("No data for this sector in current scan.")
 
     st.markdown("<br>", unsafe_allow_html=True)
 

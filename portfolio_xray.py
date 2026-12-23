@@ -134,12 +134,20 @@ def render_portfolio_xray(
         else "Benchmark comparison vs SPY/QQQ, Sharpe/Sortino/Beta/Alpha/Drawdown, Correlation Heatmap, Monte Carlo Fan Chart, Portfolio Fair Value & Dividend Calendar."
     )
 
-    xray_tabs = st.tabs([
-        "📈 " + ("ביצועים ומדדי סיכון (vs SPY/QQQ)" if is_he else "Performance & Quant Risk"),
-        "🔥 " + ("מטריצת קורלציה ופיזור" if is_he else "Correlation Heatmap"),
-        "🎲 " + ("סימולציית Monte Carlo" if is_he else "Monte Carlo Simulation"),
-        "🎯 " + ("שווי הוגן לתיק + לוח דיבידנדים" if is_he else "Portfolio Fair Value & Dividends"),
-    ])
+    _xray_opts = {
+        "perf": "📈 " + ("ביצועים ומדדי סיכון (vs SPY/QQQ)" if is_he else "Performance & Quant Risk"),
+        "corr": "🔥 " + ("מטריצת קורלציה ופיזור" if is_he else "Correlation Heatmap"),
+        "mc":   "🎲 " + ("סימולציית Monte Carlo" if is_he else "Monte Carlo Simulation"),
+        "fv":   "🎯 " + ("שווי הוגן לתיק + לוח דיבידנדים" if is_he else "Portfolio Fair Value & Dividends"),
+    }
+    _xray_active = st.radio(
+        "Portfolio X-Ray View",
+        options=list(_xray_opts.keys()),
+        format_func=lambda k: _xray_opts[k],
+        horizontal=True,
+        key="portfolio_xray_active_tab",
+        label_visibility="collapsed",
+    )
 
     # Fetch 5Y daily prices + dividends for all holdings + SPY + QQQ once (cached)
     holding_syms = [p["symbol"] for p in open_positions]
@@ -157,7 +165,7 @@ def render_portfolio_xray(
     # =========================================================================
     # X-RAY TAB 1: PERFORMANCE VS SPY & QQQ + QUANT RISK METRICS
     # =========================================================================
-    with xray_tabs[0]:
+    if _xray_active == "perf":
         col_h1, _ = st.columns([2, 3])
         lookback_opts = {"1Y": 252, "2Y": 504, "3Y": 756, "5Y": 1260}
         lb_choice = col_h1.radio(
@@ -289,7 +297,7 @@ def render_portfolio_xray(
     # =========================================================================
     # X-RAY TAB 2: CORRELATION HEATMAP & DIVERSIFICATION SCORE
     # =========================================================================
-    with xray_tabs[1]:
+    elif _xray_active == "corr":
         corr_syms = [p["symbol"] for p in open_positions if p["symbol"] in df_prices_all.columns]
         if "SPY" in df_prices_all.columns and "SPY" not in corr_syms:
             corr_syms.append("SPY")
@@ -348,7 +356,7 @@ def render_portfolio_xray(
     # =========================================================================
     # X-RAY TAB 3: MONTE CARLO SIMULATION (2,000 PATHS, 5-10Y FAN CHART)
     # =========================================================================
-    with xray_tabs[2]:
+    elif _xray_active == "mc":
         mc_c1, mc_c2, mc_c3 = st.columns(3)
         mc_years = mc_c1.slider("אופק סימולציה (שנים)" if is_he else "Simulation Horizon (Years)", 3, 15, 10, key="mc_years")
         mc_monthly = mc_c2.number_input(
@@ -421,7 +429,7 @@ def render_portfolio_xray(
     # =========================================================================
     # X-RAY TAB 4: PORTFOLIO INTRINSIC VALUE UPSIDE + MONTHLY DIVIDEND CALENDAR
     # =========================================================================
-    with xray_tabs[3]:
+    elif _xray_active == "fv":
         # --- Part A: 12-Month Passive Dividend Income Calendar (Instant — already fetched!) ---
         st.markdown(f"#### 💰 {'לוח הכנסה פסיבית מדיבידנדים (12 חודשים קדימה)' if is_he else '12-Month Expected Passive Dividend Income Calendar'}")
         month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
