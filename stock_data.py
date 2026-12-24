@@ -64,6 +64,7 @@ from freshness import (
     parse_as_of,
     fetch_live_spot_prices_batch,
 )
+from empty_state import render_empty_state, render_error_state
 from transitions import (
     view_key,
     inject_transition_css,
@@ -8263,7 +8264,14 @@ with _app_page_slot.container():
                                 )
                                 st.plotly_chart(fig_bands, use_container_width=True)
                             else:
-                                st.info("Not enough positive fundamental history to render Valuation Price Bands for this metric." if not _is_he_t1 else "אין מספיק נתונים חיוביים כדי להציג רצועות שווי עבור מכפיל זה.")
+                                render_empty_state(
+                                    "10-Year Valuation Price Bands" if not _is_he_t1 else "רצועות שווי היסטוריות (10 שנים)",
+                                    f"Insufficient positive {band_metric} history to compute historical valuation bands for {ticker_input}."
+                                    if not _is_he_t1
+                                    else f"אין מספיק היסטוריה חיובית של {band_metric} לחישוב רצועות שווי עבור {ticker_input}.",
+                                    lang=st.session_state.language,
+                                    hint="Try switching to P/S (Sales) for early-stage or negative-earnings companies." if not _is_he_t1 else "נסה לעבור למכפיל P/S (מכירות) עבור חברות בצמיחה.",
+                                )
 
                             # ── FEATURE 3B: EARNINGS SURPRISE & POST-EARNINGS 1-DAY REACTION TRACKER ──
                             st.markdown("---")
@@ -8272,7 +8280,16 @@ with _app_page_slot.container():
                                 if _is_he_t1
                                 else "🎯 Earnings Surprise & Post-Earnings Reaction Tracker"
                             )
-                            df_surp, next_earn = fetch_earnings_surprise_data(ticker_input)
+                            try:
+                                df_surp, next_earn = fetch_earnings_surprise_data(ticker_input)
+                            except Exception as _surp_exc:
+                                df_surp, next_earn = pd.DataFrame(), {}
+                                render_error_state(
+                                    "Earnings Surprise Tracker" if not _is_he_t1 else "מעקב הפתעות רווחים",
+                                    str(_surp_exc),
+                                    retry_key=f"retry_surp_{ticker_input}",
+                                    lang=st.session_state.language,
+                                )
                             if next_earn.get("date"):
                                 _d_u = next_earn.get("days_until")
                                 _est_s = f" | {'צפי EPS' if _is_he_t1 else 'Consensus EPS'}: <b>{cs()}{next_earn['eps_estimate']:.2f}</b>" if next_earn.get("eps_estimate") is not None else ""
@@ -8296,7 +8313,14 @@ with _app_page_slot.container():
                                 es4.metric("תנודתיות ממוצעת בדוח (±1D)" if _is_he_t1 else "Avg Earnings Move (±1D)", f"±{surp_sum['avg_abs_move']:.1f}%" if surp_sum.get("avg_abs_move") is not None else "N/A")
                                 st.plotly_chart(fig_surp, use_container_width=True)
                             else:
-                                st.info("Quarterly earnings surprise history is not available for this ticker." if not _is_he_t1 else "היסטוריית הפתעות EPS רבעוניות אינה זמינה עבור טיקר זה.")
+                                render_empty_state(
+                                    "Earnings Surprise History" if not _is_he_t1 else "היסטוריית הפתעות רווחים (EPS)",
+                                    f"No completed-quarter analyst EPS consensus vs actual history is currently available from market feeds for {ticker_input}."
+                                    if not _is_he_t1
+                                    else f"לא נמצאה היסטוריית צפי אנליסטים מול EPS בפועל עבור רבעונים שהסתיימו בטיקר {ticker_input}.",
+                                    lang=st.session_state.language,
+                                    hint="Upcoming earnings dates are still shown above when announced by the company." if not _is_he_t1 else "מועד הדוח הבא עדיין מוצג למעלה כאשר החברה מפרסמת אותו.",
+                                )
 
                         # ==========================================
                         # TAB 2: FINANCIAL STATEMENTS
@@ -8575,10 +8599,11 @@ with _app_page_slot.container():
                                         st.plotly_chart(fig_sankey, use_container_width=True)
                                     else:
                                         _sk_warn = st.session_state.pop("_sankey_sanity_warning", None)
-                                        if _sk_warn:
-                                            st.warning(f"⚠️ {_sk_warn}")
-                                        else:
-                                            st.info("ℹ️ Sankey breakdown is unavailable for this period (missing Revenue / Profit components)." if not _is_he_t2 else "ℹ️ תרשים ה-Sankey אינו זמין לתקופה זו (חסרים רכיבי הכנסות/רווח).")
+                                        render_empty_state(
+                                            "Sankey Income Statement" if not _is_he_t2 else "תרשים זרימה (Sankey)",
+                                            _sk_warn or ("Revenue / profit line items are incomplete for this period." if not _is_he_t2 else "רכיבי הכנסות/רווח חסרים לתקופה זו."),
+                                            lang=st.session_state.language,
+                                        )
 
                                 st.markdown("---")
                                 # --- Margin Charts (Gross + Net/Op side by side) ---

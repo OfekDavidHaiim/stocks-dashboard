@@ -652,15 +652,39 @@ def create_valuation_bands_chart(
 # FEATURE 3B: EARNINGS SURPRISE & POST-EARNINGS MOVE TRACKER
 # ==============================================================================
 
-@st.cache_data(ttl=3600, show_spinner=False)
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_resource(ttl=1500, show_spinner=False)
+def _get_yahoo_crumb_session():
+    """Cached Yahoo Finance session + crumb (~0.3s once per 25 min) for multi-quarter earningsHistory."""
+    import requests as _req
+    s = _req.Session()
+    s.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    })
+    crumb = ""
+    for cookie_url in ("https://fc.yahoo.com", "https://finance.yahoo.com/quote/MSFT"):
+        try:
+            s.get(cookie_url, timeout=4.0)
+            r_cr = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=4.0)
+            if r_cr.status_code == 200 and r_cr.text and len(r_cr.text.strip()) < 64 and "<" not in r_cr.text:
+                crumb = r_cr.text.strip()
+                break
+        except Exception:
+            continue
+    return s, crumb
+
+
+@st.cache_data(ttl=3600, max_entries=128, show_spinner=False)
 def fetch_earnings_surprise_data(ticker_symbol: str):
     """
-    Fetch historical quarterly EPS Estimate vs Reported EPS and upcoming earnings date.
-    Uses crumb-free, SSL-safe direct APIs (Nasdaq Earnings Surprise API + TradingView Scanner API)
-    as primary sources, enriched with yfinance earnings_dates when available.
+    Fetch multi-quarter historical EPS Estimate vs Reported EPS (strictly COMPLETED past quarters —
+    never future quarters!) plus upcoming next earnings date.
+    Sources (fast & cloud-safe):
+      1. Yahoo quoteSummary (earningsHistory + calendarEvents) -> 4 exact completed past quarters with fiscal quarter-end dates
+      2. TradingView Scanner API -> upcoming next earnings date & consensus + latest reported quarter fallback (mapped to prior completed quarter)
+      3. Local yfinance enrichment when not in cloud mode
     Returns (df_surprises, next_earnings_dict).
     """
+    import os as _os
     import requests as _req
 
     df_out = pd.DataFrame()
@@ -671,9 +695,80 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
 
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     now_ts = pd.Timestamp.now().normalize()
+    # Latest calendar quarter that has actually ENDED on or before today (never show future quarters!)
+    _curr_q_start = now_ts.to_period("Q").start_time
+    max_completed_q_end = _curr_q_start - pd.Timedelta(days=1)
+
     rows = []
 
-    # 1. TradingView Scanner API -> exact Next Earnings Date + Next Quarter EPS Consensus Estimate
+    # 1. Yahoo Finance quoteSummary?modules=earningsHistory,calendarEvents (4 exact completed past quarters!)
+    try:
+        yf_sess, yf_crumb = _get_yahoo_crumb_session()
+        if yf_crumb:
+            r_yf = yf_sess.get(
+                f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}"
+                f"?modules=earningsHistory,calendarEvents&crumb={yf_crumb}",
+                timeout=4.5,
+            )
+            if r_yf.status_code == 200:
+                res_list = (r_yf.json().get("quoteSummary") or {}).get("result") or []
+                if res_list:
+                    res0 = res_list[0] or {}
+                    eh_list = (res0.get("earningsHistory") or {}).get("history") or []
+                    for item in eh_list:
+                        try:
+                            q_fmt = (item.get("quarter") or {}).get("fmt")
+                            est_raw = (item.get("epsEstimate") or {}).get("raw")
+                            act_raw = (item.get("epsActual") or {}).get("raw")
+                            surp_raw = (item.get("surprisePercent") or {}).get("raw")
+                            if not q_fmt or est_raw is None or act_raw is None:
+                                continue
+                            q_end_dt = pd.to_datetime(q_fmt).tz_localize(None).normalize()
+                            if q_end_dt > max_completed_q_end:
+                                continue  # Strict past-only guard: never label an unended quarter as reported!
+                            f_est = float(est_raw)
+                            f_act = float(act_raw)
+                            if surp_raw is not None:
+                                f_surp = float(surp_raw) * 100.0
+                            elif abs(f_est) > 1e-6:
+                                f_surp = ((f_act - f_est) / abs(f_est)) * 100.0
+                            else:
+                                f_surp = 0.0
+                            # Approximate announcement date ~25 days after quarter end for 1D reaction lookup
+                            rep_approx = q_end_dt + pd.Timedelta(days=25)
+                            rows.append({
+                                "Date": rep_approx,
+                                "QuarterEnd": q_end_dt,
+                                "Quarter": q_end_dt.to_period("Q").strftime("%Y Q%q"),
+                                "EPS Estimate": f_est,
+                                "Reported EPS": f_act,
+                                "Surprise (%)": f_surp,
+                                "_prio": 1,
+                            })
+                        except Exception:
+                            continue
+                    # Extract upcoming earnings date from calendarEvents if present
+                    cal_e = ((res0.get("calendarEvents") or {}).get("earnings") or {})
+                    ed_arr = cal_e.get("earningsDate") or []
+                    if ed_arr and isinstance(ed_arr[0], dict) and ed_arr[0].get("fmt"):
+                        try:
+                            nd = pd.to_datetime(ed_arr[0]["fmt"]).tz_localize(None).normalize()
+                            du = int((nd - now_ts).days)
+                            if du >= -1:
+                                next_info["date"] = nd.strftime("%Y-%m-%d")
+                                next_info["days_until"] = du
+                        except Exception:
+                            pass
+                    e_avg = (cal_e.get("earningsAverage") or {}).get("raw")
+                    if e_avg is not None:
+                        try:
+                            next_info["eps_estimate"] = float(e_avg)
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+
+    # 2. TradingView Scanner API (~0.25s, 100% cloud-proof!) -> Next Earnings Date + latest reported quarter
     try:
         tv_market = "israel" if sym.endswith(".TA") else "america"
         tv_sym = sym[:-3] if sym.endswith(".TA") else sym.replace("-", ".")
@@ -692,7 +787,7 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
                 "range": [0, 1],
             },
             headers=headers,
-            timeout=5,
+            timeout=4.5,
         )
         if tv_resp.status_code == 200:
             items = tv_resp.json().get("data", [])
@@ -712,98 +807,82 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
                             next_info["eps_estimate"] = float(nxt_est)
                         except Exception:
                             pass
-                # Also extract latest reported quarter Actual vs Consensus Estimate from TradingView (100% cloud-proof!)
                 if len(d_vals) >= 6:
                     last_ts, last_act, last_est = d_vals[3], d_vals[4], d_vals[5]
                     if last_ts and last_act is not None and last_est is not None:
                         try:
-                            last_dt = pd.to_datetime(int(last_ts), unit="s", utc=True).tz_localize(None).normalize()
-                            f_act = float(last_act)
-                            f_est = float(last_est)
-                            surp_tv = ((f_act - f_est) / abs(f_est)) * 100.0 if abs(f_est) > 1e-6 else 0.0
-                            rows.append({
-                                "Date": last_dt,
-                                "Quarter": last_dt.to_period("Q").strftime("%Y Q%q"),
-                                "EPS Estimate": f_est,
-                                "Reported EPS": f_act,
-                                "Surprise (%)": float(surp_tv),
-                            })
+                            rel_dt = pd.to_datetime(int(last_ts), unit="s", utc=True).tz_localize(None).normalize()
+                            # Announcement date reports the PRIOR completed fiscal quarter (e.g. Oct 28 -> Q3 ended Sep 30)
+                            q_per = (rel_dt - pd.Timedelta(days=45)).to_period("Q")
+                            q_end_dt = q_per.end_time.normalize()
+                            if q_end_dt <= max_completed_q_end:
+                                f_act = float(last_act)
+                                f_est = float(last_est)
+                                surp_tv = ((f_act - f_est) / abs(f_est)) * 100.0 if abs(f_est) > 1e-6 else 0.0
+                                # If Yahoo already returned this exact quarter, update its exact release Date for 1D reaction!
+                                q_lbl_tv = q_per.strftime("%Y Q%q")
+                                matched_existing = False
+                                for ex_r in rows:
+                                    if ex_r["Quarter"] == q_lbl_tv:
+                                        ex_r["Date"] = rel_dt
+                                        matched_existing = True
+                                        break
+                                if not matched_existing:
+                                    rows.append({
+                                        "Date": rel_dt,
+                                        "QuarterEnd": q_end_dt,
+                                        "Quarter": q_lbl_tv,
+                                        "EPS Estimate": f_est,
+                                        "Reported EPS": f_act,
+                                        "Surprise (%)": float(surp_tv),
+                                        "_prio": 2,
+                                    })
                         except Exception:
                             pass
     except Exception:
         pass
 
-    # 2. Nasdaq Earnings Surprise API (US equities — crumb-free, exact Date Reported + Consensus + Actual)
-    if not sym.endswith(".TA"):
-        try:
-            r_nq = _req.get(
-                f"https://api.nasdaq.com/api/company/{sym.replace('-', '.')}/earnings-surprise",
-                headers=headers,
-                timeout=5,
-            )
-            if r_nq.status_code == 200:
-                tbl_rows = (r_nq.json().get("data") or {}).get("earningsSurpriseTable", {}).get("rows") or []
-                for tr_r in tbl_rows:
-                    try:
-                        dt_rep = pd.to_datetime(tr_r.get("dateReported")).tz_localize(None)
-                        eps_act = pd.to_numeric(tr_r.get("eps"), errors="coerce")
-                        eps_est = pd.to_numeric(tr_r.get("consensusForecast"), errors="coerce")
-                        surp_p = pd.to_numeric(tr_r.get("percentageSurprise"), errors="coerce")
-                        if pd.notna(eps_act) and pd.notna(eps_est):
-                            if pd.isna(surp_p) and abs(eps_est) > 1e-6:
-                                surp_p = ((eps_act - eps_est) / abs(eps_est)) * 100.0
-                            fq_end = tr_r.get("fiscalQtrEnd") or ""
-                            try:
-                                q_lbl = pd.to_datetime(fq_end).to_period("Q").strftime("%Y Q%q") if fq_end else dt_rep.to_period("Q").strftime("%Y Q%q")
-                            except Exception:
-                                q_lbl = dt_rep.to_period("Q").strftime("%Y Q%q")
-                            rows.append({
-                                "Date": dt_rep,
-                                "Quarter": q_lbl,
-                                "EPS Estimate": float(eps_est),
-                                "Reported EPS": float(eps_act),
-                                "Surprise (%)": float(surp_p) if pd.notna(surp_p) else 0.0,
-                            })
-                    except Exception:
-                        continue
-        except Exception:
-            pass
-
-    # 3. Enrich up to 12 quarters via yfinance only locally (skip in cloud mode where Yahoo blocks datacenter IPs)
-    import os as _os
+    # 3. Enrich up to 12 quarters via yfinance locally (skip in cloud mode)
     _is_cloud = bool(_os.environ.get("RENDER") or _os.environ.get("MOATLYX_CLOUD"))
     if not _is_cloud and len(rows) < 4:
         try:
             tk = yf.Ticker(sym)
-            try:
-                ed_df = tk.get_earnings_dates(limit=24)
-                if ed_df is not None and not ed_df.empty:
-                    for dt_idx, r in ed_df.iterrows():
-                        dt_naive = pd.to_datetime(dt_idx).tz_localize(None)
-                        est = pd.to_numeric(r.get("EPS Estimate"), errors="coerce")
-                        rep = pd.to_numeric(r.get("Reported EPS"), errors="coerce")
-                        if pd.isna(rep) and dt_naive >= now_ts - pd.Timedelta(days=1):
-                            if next_info["date"] is None:
-                                next_info["date"] = dt_naive.strftime("%Y-%m-%d")
-                                next_info["days_until"] = int((dt_naive.normalize() - now_ts).days)
-                                if pd.notna(est):
-                                    next_info["eps_estimate"] = float(est)
-                        elif pd.notna(rep) and pd.notna(est):
+            ed_df = tk.get_earnings_dates(limit=24)
+            if ed_df is not None and not ed_df.empty:
+                for dt_idx, r in ed_df.iterrows():
+                    dt_naive = pd.to_datetime(dt_idx).tz_localize(None)
+                    est = pd.to_numeric(r.get("EPS Estimate"), errors="coerce")
+                    rep = pd.to_numeric(r.get("Reported EPS"), errors="coerce")
+                    if pd.isna(rep) and dt_naive >= now_ts - pd.Timedelta(days=1):
+                        if next_info["date"] is None:
+                            next_info["date"] = dt_naive.strftime("%Y-%m-%d")
+                            next_info["days_until"] = int((dt_naive.normalize() - now_ts).days)
+                            if pd.notna(est):
+                                next_info["eps_estimate"] = float(est)
+                    elif pd.notna(rep) and pd.notna(est):
+                        q_per = (dt_naive - pd.Timedelta(days=45)).to_period("Q")
+                        q_end_dt = q_per.end_time.normalize()
+                        if q_end_dt <= max_completed_q_end:
                             surp = ((rep - est) / abs(est)) * 100.0 if abs(est) > 1e-6 else 0.0
                             rows.append({
                                 "Date": dt_naive,
-                                "Quarter": dt_naive.to_period("Q").strftime("%Y Q%q"),
+                                "QuarterEnd": q_end_dt,
+                                "Quarter": q_per.strftime("%Y Q%q"),
                                 "EPS Estimate": float(est),
                                 "Reported EPS": float(rep),
                                 "Surprise (%)": float(surp),
+                                "_prio": 3,
                             })
-            except Exception:
-                pass
         except Exception:
             pass
 
     if rows:
-        df_out = pd.DataFrame(rows).sort_values("Date").drop_duplicates(subset=["Quarter"], keep="first").tail(12)
+        df_tmp = pd.DataFrame(rows)
+        # Strict final guard: never include any future/unended quarter
+        df_tmp = df_tmp[df_tmp["QuarterEnd"] <= max_completed_q_end]
+        df_tmp = df_tmp.sort_values(["_prio", "QuarterEnd"]).drop_duplicates(subset=["Quarter"], keep="first")
+        df_tmp = df_tmp.sort_values("QuarterEnd").drop(columns=["_prio", "QuarterEnd"]).tail(8).reset_index(drop=True)
+        df_out = df_tmp
 
     return df_out, next_info
 
