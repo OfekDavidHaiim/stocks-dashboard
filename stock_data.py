@@ -590,19 +590,31 @@ _SECTION_PARAM_MAP = {
 }
 
 def _sync_query_params():
-    """Keep browser URL query params synced with active view, ticker, and Dashboard section."""
+    """Keep browser URL query params synced with active view, ticker, Compare pair (t1/t2), and Dashboard section."""
     try:
+        page = str(st.session_state.get("page_selector", "Dashboard"))
         desired = {
-            "page": str(st.session_state.get("page_selector", "Dashboard")),
+            "page": page,
             "ticker": str(st.session_state.get("selected_ticker", "MSFT")),
         }
-        if desired["page"] == "Dashboard":
+        if page == "Dashboard":
             desired["section"] = str(st.session_state.get("_saved_dash_tab", "tab1"))
+        elif page == "Compare":
+            c_t1 = str(st.session_state.get("_compare_t1_val") or st.session_state.get("compare_t1") or desired["ticker"]).strip().upper()
+            c_t2 = str(st.session_state.get("_compare_t2_val") or st.session_state.get("compare_t2") or ("AAPL" if c_t1 != "AAPL" else "NVDA")).strip().upper()
+            if c_t1:
+                desired["t1"] = c_t1
+            if c_t2:
+                desired["t2"] = c_t2
         for _qk, _qv in desired.items():
             if st.query_params.get(_qk) != _qv:
                 st.query_params[_qk] = _qv
-        if desired["page"] != "Dashboard" and "section" in st.query_params:
+        if page != "Dashboard" and "section" in st.query_params:
             del st.query_params["section"]
+        if page != "Compare":
+            for _ck in ("t1", "t2"):
+                if _ck in st.query_params:
+                    del st.query_params[_ck]
     except Exception:
         pass
 
@@ -618,6 +630,14 @@ if "_qp_initialized" not in st.session_state:
         if _qp_sec in _SECTION_PARAM_MAP:
             st.session_state._saved_dash_tab = _SECTION_PARAM_MAP[_qp_sec]
             st.session_state.dashboard_active_tab = _SECTION_PARAM_MAP[_qp_sec]
+        _qp_t1 = str(st.query_params.get("t1", "") or "").strip().upper()
+        _qp_t2 = str(st.query_params.get("t2", "") or "").strip().upper()
+        if _qp_t1 and re.match(r"^[A-Z0-9.\-\^]{1,12}$", _qp_t1):
+            st.session_state._compare_t1_val = _qp_t1
+            st.session_state.compare_t1 = _qp_t1
+        if _qp_t2 and re.match(r"^[A-Z0-9.\-\^]{1,12}$", _qp_t2):
+            st.session_state._compare_t2_val = _qp_t2
+            st.session_state.compare_t2 = _qp_t2
     except Exception:
         pass
     st.session_state._qp_initialized = True
@@ -2151,6 +2171,7 @@ def render_ticker_tape():
     if not tape_data:
         return
     
+    _tape_hhmm = pd.Timestamp.utcnow().strftime("%H:%M UTC")
     html_items = []
     for item in tape_data:
         color = "#089981" if item['change'] >= 0 else "#f23645"
@@ -2164,14 +2185,15 @@ def render_ticker_tape():
     joined_items = " &nbsp;&nbsp;|&nbsp;&nbsp; ".join(html_items)
     
     st.markdown(
-        f"""
-        <div style="background-color: #1c2030; border: 1px solid #2a2e39; border-radius: 8px; padding: 8px 15px; margin-bottom: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.15); overflow: hidden;">
-            <marquee scrollamount="4" scrolldelay="20" direction="left" onmouseover="this.stop();" onmouseout="this.start();" style="font-family: 'Outfit', 'Rubik', sans-serif; font-size: 13px; font-weight: bold; vertical-align: middle;">
-                {joined_items}
-            </marquee>
-        </div>
-        """,
-        unsafe_allow_html=True
+        f'<div style="display:flex;align-items:center;gap:10px;background-color:#1c2030;border:1px solid #2a2e39;'
+        f'border-radius:8px;padding:7px 14px;margin-bottom:18px;box-shadow:0 4px 6px rgba(0,0,0,0.15);overflow:hidden;">'
+        f'<span style="background:rgba(16,185,129,0.14);color:#34d399;border:1px solid rgba(16,185,129,0.38);'
+        f'border-radius:5px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;flex-shrink:0;" '
+        f'title="Live Yahoo market feed">🟢 Live · {_tape_hhmm}</span>'
+        f'<marquee scrollamount="4" scrolldelay="20" direction="left" onmouseover="this.stop();" onmouseout="this.start();" '
+        f'style="font-family:Outfit,Rubik,sans-serif;font-size:13px;font-weight:bold;vertical-align:middle;flex:1;">'
+        f'{joined_items}</marquee></div>',
+        unsafe_allow_html=True,
     )
 
 def _fetch_statement(ticker_obj, method_name, freq, fallback_attr, http_sess=None):
@@ -4259,11 +4281,25 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                     out["longName"] = str(vals["description"])
                     out["shortName"] = str(vals["description"])
                 out["_tv_usd_fields"] = True
-                if vals.get("sector"):
-                    _raw_sec = str(vals["sector"])
-                    out["sector"] = _tv_sector_map.get(_raw_sec, _raw_sec)
                 if vals.get("industry"):
                     out["industry"] = str(vals["industry"])
+                if vals.get("sector"):
+                    _raw_sec = str(vals["sector"])
+                    _mapped_sec = _tv_sector_map.get(_raw_sec, _raw_sec)
+                    # Reconcile TradingView's non-GICS taxonomy against GICS Communication Services industries (e.g. NFLX, DIS, SPOT, TMUS)
+                    _ind_lc = str(out.get("industry") or "").lower()
+                    _comm_ind_keys = (
+                        "movies", "entertainment", "broadcast", "cable", "satellite",
+                        "media", "advertising", "publishing", "telecomm", "wireless",
+                    )
+                    if any(k in _ind_lc for k in _comm_ind_keys):
+                        _mapped_sec = "Communication Services"
+                    # Prefer official GICS sector from screener cache when available (fixes NFLX/META/GOOGL under TV's 'Technology Services')
+                    _gics_meta = _load_screener_meta_lookup().get(sym, {})
+                    _gics_sec = str(_gics_meta.get("sector") or "").strip()
+                    if _gics_sec and _gics_sec.upper() != "N/A":
+                        _mapped_sec = _gics_sec
+                    out["sector"] = _mapped_sec
                 if vals.get("number_of_employees") is not None:
                     try:
                         out["fullTimeEmployees"] = int(float(vals["number_of_employees"]))
@@ -10075,12 +10111,22 @@ with _app_page_slot.container():
                                 _n_neut = sum(1 for _, (k, _, _) in _scored_news if k == "neut")
                                 _n_bear = sum(1 for _, (k, _, _) in _scored_news if k == "bear")
                                 _rel_pct = int(round(len([it for it in news_list if it in _direct_hits]) / max(1, len(news_list)) * 100))
+                                if (_n_bull + _n_bear) == 0:
+                                    _sent_body_html = (
+                                        f'<span style="color:#fbbf24;font-weight:700;">N/A — אין מספיק אותות כיווניים ({_n_bull}/{_n_bear}/{_n_neut})</span>'
+                                        if st.session_state.language == "he"
+                                        else f'<span style="color:#fbbf24;font-weight:700;">N/A — insufficient directional signals (0 Bullish / 0 Bearish out of {len(_scored_news)} headlines)</span>'
+                                    )
+                                else:
+                                    _sent_body_html = (
+                                        f'<span style="color:#10b981;font-weight:700;">🟢 {_n_bull} Bullish</span> &nbsp;·&nbsp; '
+                                        f'<span style="color:#94a3b8;font-weight:700;">⚪ {_n_neut} Neutral</span> &nbsp;·&nbsp; '
+                                        f'<span style="color:#ef4444;font-weight:700;">🔴 {_n_bear} Bearish</span>'
+                                    )
                                 st.markdown(
                                     f'<div style="background:#161b2d;border:1px solid #2a2e39;border-radius:8px;padding:10px 16px;margin-bottom:14px;font-size:13px;color:#cbd5e1;">'
                                     f'🧭 <b>{"סיכום סנטימנט כותרות" if st.session_state.language == "he" else "Headline Sentiment Summary"}:</b> '
-                                    f'<span style="color:#10b981;font-weight:700;">🟢 {_n_bull} Bullish</span> &nbsp;·&nbsp; '
-                                    f'<span style="color:#94a3b8;font-weight:700;">⚪ {_n_neut} Neutral</span> &nbsp;·&nbsp; '
-                                    f'<span style="color:#ef4444;font-weight:700;">🔴 {_n_bear} Bearish</span> &nbsp;|&nbsp; '
+                                    f'{_sent_body_html} &nbsp;|&nbsp; '
                                     f'<span style="color:#60a5fa;">🎯 Direct {ticker_input} Relevance: {_rel_pct}%</span>'
                                     f'</div>',
                                     unsafe_allow_html=True,
@@ -10366,12 +10412,17 @@ with _app_page_slot.container():
     elif st.session_state.page_selector == "Compare":
         st.title(tr("stock_comparison_page"))
     
-        primary_ticker = st.session_state.selected_ticker
-        _default_t2 = "AAPL" if primary_ticker.upper() != "AAPL" else "NVDA"
+        primary_ticker = st.session_state.get("_compare_t1_val") or st.session_state.selected_ticker
+        _default_t2 = st.session_state.get("_compare_t2_val") or ("AAPL" if primary_ticker.upper() != "AAPL" else "NVDA")
     
         col_input1, col_input2 = st.columns(2)
         t1 = col_input1.text_input(tr("ticker_input_placeholder") + " 1", primary_ticker, key="compare_t1").upper().strip()
         t2 = col_input2.text_input(tr("enter_ticker_compare").format(primary=primary_ticker), _default_t2, key="compare_t2").upper().strip()
+        if t1:
+            st.session_state._compare_t1_val = t1
+        if t2:
+            st.session_state._compare_t2_val = t2
+        _sync_query_params()
     
         if t1 and t2:
             with st.spinner(tr("pulling_data").format(ticker=f"{t1} & {t2}")):

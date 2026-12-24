@@ -344,6 +344,7 @@ def render_market_pulse_page(
 
         if rsi is not None and rsi <= 32.0:
             alerts.append({
+                "rule": "rsi_oversold",
                 "severity": "buy",
                 "ticker": sym,
                 "badge": "🟢 RSI OVERSOLD",
@@ -351,6 +352,7 @@ def render_market_pulse_page(
             })
         elif rsi is not None and rsi >= 72.0:
             alerts.append({
+                "rule": "rsi_overbought",
                 "severity": "warn",
                 "ticker": sym,
                 "badge": "🔴 RSI OVERBOUGHT",
@@ -359,6 +361,7 @@ def render_market_pulse_page(
 
         if dd_from_hi <= -20.0:
             alerts.append({
+                "rule": "drawdown_20",
                 "severity": "info",
                 "ticker": sym,
                 "badge": "📉 DRAWDOWN -20%+",
@@ -369,6 +372,7 @@ def render_market_pulse_page(
             prev_sma50 = float(s.iloc[-6:-1].mean()) if len(s) >= 56 else sma50
             if sma50 > sma200 and abs((sma50 - sma200) / sma200) < 0.02 and curr_p > sma50:
                 alerts.append({
+                    "rule": "golden_cross",
                     "severity": "buy",
                     "ticker": sym,
                     "badge": "✨ GOLDEN CROSS ZONE",
@@ -396,6 +400,7 @@ def render_market_pulse_page(
                         mos = ((avg_iv - cp) / avg_iv) * 100.0 if avg_iv > 0 else 0.0
                         if mos >= 15.0:
                             deep_alerts.append({
+                                "rule": "undervalued",
                                 "severity": "buy",
                                 "ticker": sym,
                                 "badge": f"💎 UNDERVALUED +{mos:.0f}%",
@@ -403,6 +408,7 @@ def render_market_pulse_page(
                             })
                         elif mos <= -30.0:
                             deep_alerts.append({
+                                "rule": "overvalued",
                                 "severity": "warn",
                                 "ticker": sym,
                                 "badge": f"⚠️ OVERVALUED {mos:.0f}%",
@@ -413,6 +419,7 @@ def render_market_pulse_page(
                     days_u = nxt.get("days_until")
                     if days_u is not None and 0 <= days_u <= 14:
                         deep_alerts.append({
+                            "rule": "upcoming_earnings",
                             "severity": "info",
                             "ticker": sym,
                             "badge": f"📅 EARNINGS IN {days_u}D",
@@ -424,7 +431,33 @@ def render_market_pulse_page(
         prog.empty()
         st.session_state["mp_deep_alerts"] = deep_alerts
 
-    all_alerts = (st.session_state.get("mp_deep_alerts") or []) + alerts
+    # Deduplicate alerts at data level by (ticker, rule), then consolidate per ticker so no stock appears twice
+    raw_combined = (st.session_state.get("mp_deep_alerts") or []) + alerts
+    seen_rule_keys = set()
+    grouped_by_ticker = {}
+    sev_rank = {"buy": 0, "warn": 1, "info": 2}
+    for al in raw_combined:
+        t_sym = str(al.get("ticker", "")).strip().upper()
+        r_key = str(al.get("rule") or al.get("badge", "")).strip().lower()
+        dedup_k = (t_sym, r_key)
+        if not t_sym or dedup_k in seen_rule_keys:
+            continue
+        seen_rule_keys.add(dedup_k)
+        if t_sym not in grouped_by_ticker:
+            grouped_by_ticker[t_sym] = {
+                "ticker": t_sym,
+                "severity": al.get("severity", "info"),
+                "badges": [al["badge"]],
+                "msgs": [al["msg"]],
+            }
+        else:
+            entry = grouped_by_ticker[t_sym]
+            entry["badges"].append(al["badge"])
+            entry["msgs"].append(al["msg"])
+            if sev_rank.get(al.get("severity", "info"), 2) < sev_rank.get(entry["severity"], 2):
+                entry["severity"] = al["severity"]
+
+    all_alerts = list(grouped_by_ticker.values())
 
     if all_alerts:
         sev_style = {
@@ -434,12 +467,17 @@ def render_market_pulse_page(
         }
         for i_al, al in enumerate(all_alerts):
             bc, bg = sev_style.get(al["severity"], ("#2962ff", "#1c2030"))
+            badges_html = "".join(
+                f'<span style="background:{bc};color:#fff;font-weight:800;font-size:11px;padding:3px 8px;border-radius:5px;white-space:nowrap;">{b}</span>'
+                for b in al["badges"]
+            )
+            joined_msg = " &nbsp;•&nbsp; ".join(al["msgs"])
             c_msg, c_btn = st.columns([6, 1.2])
             c_msg.markdown(
                 f'<div style="background:{bg};border:1px solid {bc}60;border-left:4px solid {bc};'
-                f'border-radius:8px;padding:10px 14px;margin-bottom:8px;display:flex;align-items:center;gap:12px;">'
-                f'<span style="background:{bc};color:#fff;font-weight:800;font-size:11px;padding:3px 8px;border-radius:5px;white-space:nowrap;">{al["badge"]}</span>'
-                f'<span style="color:#e2e8f0;font-size:13px;">{al["msg"]}</span></div>',
+                f'border-radius:8px;padding:10px 14px;margin-bottom:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
+                f'{badges_html}'
+                f'<span style="color:#e2e8f0;font-size:13px;">{joined_msg}</span></div>',
                 unsafe_allow_html=True,
             )
             if c_btn.button(f"🔍 {al['ticker']}", key=f"mp_al_open_{al['ticker']}_{i_al}", use_container_width=True):
