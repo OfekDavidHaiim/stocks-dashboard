@@ -8490,10 +8490,11 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                              f"Live cloud consensus feed currently returns only the latest completed quarter for {ticker_input} (multi-quarter consensus history is unavailable from cloud feed). Period basis: Calendar Quarter."
                                     )
                                 else:
+                                    _surp_src = next_earn.get("source") or "Market Feeds"
                                     st.caption(
-                                        f"📅 Period basis: **Calendar Quarter** with official report dates ({_n_q_surp} completed past quarters)."
+                                        f"📅 Period basis: **Calendar Quarter** with official report dates ({_n_q_surp} completed past quarters) · Source: **{_surp_src}**."
                                         if not _is_he_t1
-                                        else f"📅 בסיס תקופה: **רבעון קלנדרי** עם תאריכי דיווח רשמיים ({_n_q_surp} רבעוני עבר שהסתיימו)."
+                                        else f"📅 בסיס תקופה: **רבעון קלנדרי** עם תאריכי דיווח רשמיים ({_n_q_surp} רבעוני עבר שהסתיימו) · מקור: **{_surp_src}**."
                                     )
                                 es1, es2, es3, es4 = st.columns(4)
                                 es1.metric("אחוז עקיפת תחזיות (Beat Rate)" if _is_he_t1 else "Beat Rate", f"{surp_sum['beat_rate']:.0f}%", f"{surp_sum['beats']}/{surp_sum['total']} Qtrs")
