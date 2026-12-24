@@ -7688,11 +7688,13 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
         with _srch_c2:
             with st.form("ticker_search_form", clear_on_submit=False):
                 _tf_c1, _tf_c2 = st.columns([3.4, 1.5])
+                _cur_box_t = _pending_quick_t or st.session_state.selected_ticker
                 _typed_ticker = _tf_c1.text_input(
                     tr("ticker_input_placeholder"),
-                    value=_pending_quick_t or st.session_state.selected_ticker,
+                    value=_cur_box_t,
                     label_visibility="collapsed",
                     placeholder=tr("ticker_input_placeholder"),
+                    key=f"_ticker_input_box_{_cur_box_t}",
                 ).upper().strip()
                 _load_lbl = "🔍 טען" if st.session_state.language == "he" else "🔍 Load"
                 _submitted_ticker = _tf_c2.form_submit_button(_load_lbl, use_container_width=True, type="primary")
