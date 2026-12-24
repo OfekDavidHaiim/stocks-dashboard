@@ -252,12 +252,12 @@ def format_currency_banner(ctx: StatementCurrencyContext, lang: str = "en") -> s
             return (
                 f"💱 מדווח ב-<strong>{ctx.reporting_currency} ({rep_sym})</strong> · "
                 f"מוצג ב-<strong>{ctx.display_currency} ({dst_sym})</strong> "
-                f"בשער <code>{ctx.fx_rate:.4f}</code> ({dt_str})"
+                f"בשער <code>{ctx.fx_rate:.5f}</code> ({dt_str})"
             )
         return (
             f"💱 Reported in <strong>{ctx.reporting_currency} ({rep_sym})</strong> · "
             f"Shown in <strong>{ctx.display_currency} ({dst_sym})</strong> "
-            f"at <code>{ctx.fx_rate:.4f}</code> ({dt_str})"
+            f"at <code>{ctx.fx_rate:.5f}</code> ({dt_str})"
         )
     if lang == "he":
         return (

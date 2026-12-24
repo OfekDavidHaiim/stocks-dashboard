@@ -9285,8 +9285,9 @@ with _app_page_slot.container():
                                 max_iv      = float(max(iv_list))
                                 _outlier_names = [
                                     m_k for m_k, m_v in val_models.items()
-                                    if median_iv > 0 and (m_v['intrinsic_value'] > median_iv * 2.1 or m_v['intrinsic_value'] < median_iv * 0.35)
+                                    if median_iv > 0 and (m_v['intrinsic_value'] > median_iv * 1.8 or m_v['intrinsic_value'] < median_iv * 0.45)
                                 ]
+                                _spread_ratio = (max_iv / min_iv) if (min_iv > 0) else 1.0
                                 weighted_iv = simple_iv
                                 simple_fp   = sum(fp_list) / len(fp_list)
                                 weighted_fp = simple_fp
@@ -9335,13 +9336,13 @@ with _app_page_slot.container():
                                             st.success(
                                                 f"💱 **המרת מטבע אוטומטית:** הדוחות הכספיים מדווחים ב-**{_val_fin_curr}** ← "
                                                 f"כל 9 הערכות השווי חושבו ב-**{_val_fin_curr}** (ממוצע: **{_val_fin_sym}{_avg_iv_fin:,.2f}**) "
-                                                f"והומרו ל-**{_val_trade_curr}** לפי שער `1 {_val_fin_curr} = {_val_fx:.4f} {_val_trade_curr}` → **{_val_trade_sym}{simple_iv:,.2f}**"
+                                                f"והומרו ל-**{_val_trade_curr}** לפי שער `1 {_val_fin_curr} = {_val_fx:.5f} {_val_trade_curr}` → **{_val_trade_sym}{simple_iv:,.2f}**"
                                             )
                                         else:
                                             st.success(
                                                 f"💱 **Currency Conversion:** Financial statements reported in **{_val_fin_curr}** → "
                                                 f"all 9 models calculated in **{_val_fin_curr}** (avg: **{_val_fin_sym}{_avg_iv_fin:,.2f}**) "
-                                                f"and converted to **{_val_trade_curr}** at `1 {_val_fin_curr} = {_val_fx:.4f} {_val_trade_curr}` → **{_val_trade_sym}{simple_iv:,.2f}**"
+                                                f"and converted to **{_val_trade_curr}** at `1 {_val_fin_curr} = {_val_fx:.5f} {_val_trade_curr}` → **{_val_trade_sym}{simple_iv:,.2f}**"
                                             )
 
                                 # Main consensus metrics (canonical definitions & tooltips from metrics_registry.py)
@@ -9369,12 +9370,30 @@ with _app_page_slot.container():
                                 if _ext_mos_msg:
                                     st.warning(_ext_mos_msg)
 
-                                # Robust distribution strip: Median + Min–Max Range + Outlier transparency
-                                _out_txt = (
-                                    f" &nbsp;|&nbsp; ⚠️ <b>{'חריגים (Outliers)' if is_he_tab4 else 'Outliers flagged'}:</b> {', '.join(_outlier_names)}"
-                                    if _outlier_names
-                                    else (f" &nbsp;|&nbsp; ✅ {'ללא מודלים חריגים קיצונית' if is_he_tab4 else 'No extreme outlier models'}")
-                                )
+                                # Extreme 5Y Target / CAGR warning (e.g. PDD +641% / 49.3% CAGR exceeds 28% guardrail)
+                                if consensus_cagr > PROJECTION_GROWTH_CAP_PCT or upside_5y_pct > 250.0:
+                                    _ext_cagr_msg = (
+                                        f"⚠️ **אזהרת יעד קיצוני ({val_years}Y Target {upside_5y_pct:+.0f}% · CAGR {consensus_cagr:.1f}%):** "
+                                        f"התשואה המרומזת חורגת מתקרת השמרנות המוסדית ({PROJECTION_GROWTH_CAP_PCT:.0f}%/שנה) ומושפעת מצמיחה היסטורית חריגה. יש להתייחס לכך כתרחיש קצה עליון."
+                                        if is_he_tab4
+                                        else f"⚠️ **Extreme Target / CAGR Warning ({val_years}Y Target {upside_5y_pct:+.0f}% · CAGR {consensus_cagr:.1f}%):** "
+                                             f"Implied compounding exceeds our {PROJECTION_GROWTH_CAP_PCT:.0f}%/yr institutional guardrail — driven by high historical growth multiples. Treat as an upper-bound scenario, not a base forecast."
+                                    )
+                                    st.warning(_ext_cagr_msg)
+
+                                # Robust distribution strip: Median + Min–Max Range + Wide Dispersion / Outlier transparency
+                                if _outlier_names:
+                                    _out_txt = (
+                                        f" &nbsp;|&nbsp; ⚠️ <b>{'חריגים (Outliers)' if is_he_tab4 else 'Outliers flagged'} ({_spread_ratio:.1f}× spread):</b> {', '.join(_outlier_names)}"
+                                    )
+                                elif _spread_ratio >= 2.0:
+                                    _out_txt = (
+                                        f" &nbsp;|&nbsp; ⚠️ <b>{'פיזור מודלים רחב' if is_he_tab4 else 'Wide Model Dispersion'} ({_spread_ratio:.1f}× Min–Max spread — {'אי-ודאות הערכה גבוהה' if is_he_tab4 else 'high valuation uncertainty'})</b>"
+                                    )
+                                else:
+                                    _out_txt = (
+                                        f" &nbsp;|&nbsp; ✅ {'טווח מודלים מכונס' if is_he_tab4 else 'Tight model consensus'} ({_spread_ratio:.1f}× spread)"
+                                    )
                                 _med_up = ((median_iv - current_price) / current_price * 100.0) if current_price > 0 else 0.0
                                 st.markdown(
                                     f'<div style="background:#161b2d;border:1px solid #2a2e39;border-radius:8px;padding:9px 14px;margin-top:8px;font-size:12.5px;color:#cbd5e1;">'
@@ -9385,6 +9404,42 @@ with _app_page_slot.container():
                                     f'</div>',
                                     unsafe_allow_html=True,
                                 )
+
+                                st.markdown("---")
+                                # Full-width Model Table first so ALL columns (Today IV, Upside, 5Y Target, Verdict) are 100% readable without narrow squishing!
+                                _tbl_hdr_t4 = (
+                                    f"📈 מודלי הערכת שווי — היום מול יעד ל-{val_years} שנים"
+                                    if is_he_tab4
+                                    else f"📈 Valuation Models — Today vs {val_years}Y Target"
+                                )
+                                st.subheader(_tbl_hdr_t4)
+                                model_rows = []
+                                _iv_col_lbl = f"Today IV ({_val_trade_curr})" if _val_fin_curr != _val_trade_curr else "Intrinsic Value (Today)"
+                                for name, val_data in val_models.items():
+                                    fv = val_data.get('future_price_5y', val_data.get('future_price', 0))
+                                    iv = val_data['intrinsic_value']
+                                    upside_iv = compute_upside_to_fair_value(iv, current_price) or 0.0
+                                    verdict = "✅ Undervalued" if iv >= current_price else "❌ Overvalued"
+                                    row_dict = {"Model": name}
+                                    if _val_fin_curr != _val_trade_curr:
+                                        row_dict[f"Today Native ({_val_fin_curr})"] = f"{_val_fin_sym}{val_data.get('intrinsic_value_fin', iv):,.2f}"
+                                    row_dict[_iv_col_lbl] = f"{_val_trade_sym}{iv:,.2f}"
+                                    row_dict["Upside to Fair Value"] = f"{'▲' if upside_iv >= 0 else '▼'}{abs(upside_iv):.1f}%"
+                                    row_dict[f"{val_years}Y Target"] = f"{_val_trade_sym}{fv:,.2f}"
+                                    row_dict["Verdict"] = verdict
+                                    model_rows.append(row_dict)
+                                avg_upside_iv = compute_upside_to_fair_value(simple_iv, current_price) or 0.0
+                                avg_row_name = "⭐ Moatlyx Value (ממוצע)" if is_he_tab4 else "⭐ Moatlyx Value (Average)"
+                                avg_row = {"Model": avg_row_name}
+                                if _val_fin_curr != _val_trade_curr:
+                                    _avg_iv_fin_tbl = sum(v.get('intrinsic_value_fin', v['intrinsic_value']) for v in val_models.values()) / len(val_models)
+                                    avg_row[f"Today Native ({_val_fin_curr})"] = f"{_val_fin_sym}{_avg_iv_fin_tbl:,.2f}"
+                                avg_row[_iv_col_lbl] = f"{_val_trade_sym}{simple_iv:,.2f}"
+                                avg_row["Upside to Fair Value"] = f"{'▲' if avg_upside_iv >= 0 else '▼'}{abs(avg_upside_iv):.1f}%"
+                                avg_row[f"{val_years}Y Target"] = f"{_val_trade_sym}{simple_fp:,.2f}"
+                                avg_row["Verdict"] = "✅ Undervalued" if simple_iv >= current_price else "❌ Overvalued"
+                                model_rows.append(avg_row)
+                                st.dataframe(pd.DataFrame(model_rows), use_container_width=True, hide_index=True)
 
                                 st.markdown("---")
                                 chart_col, details_col = st.columns([3, 2])
@@ -9438,43 +9493,7 @@ with _app_page_slot.container():
                                         st.dataframe(sens_df, use_container_width=True)
 
                                 with details_col:
-                                    _tbl_hdr_t4 = (
-                                        f"📈 מודלי הערכת שווי — היום מול יעד ל-{val_years} שנים"
-                                        if is_he_tab4
-                                        else f"📈 Valuation Models — Today vs {val_years}Y Target"
-                                    )
-                                    st.subheader(_tbl_hdr_t4)
-                                    # Full sortable model table (column headers strictly match data horizon: Today vs 5Y Target)
-                                    model_rows = []
-                                    _iv_col_lbl = f"Today IV ({_val_trade_curr})" if _val_fin_curr != _val_trade_curr else "Intrinsic Value (Today)"
-                                    for name, val_data in val_models.items():
-                                        fv = val_data.get('future_price_5y', val_data.get('future_price', 0))
-                                        iv = val_data['intrinsic_value']
-                                        upside_iv = compute_upside_to_fair_value(iv, current_price) or 0.0
-                                        verdict = "✅" if iv >= current_price else "❌"
-                                        row_dict = {"Model": name}
-                                        if _val_fin_curr != _val_trade_curr:
-                                            row_dict[f"Today Native ({_val_fin_curr})"] = f"{_val_fin_sym}{val_data.get('intrinsic_value_fin', iv):,.2f}"
-                                        row_dict[_iv_col_lbl] = f"{_val_trade_sym}{iv:,.2f}"
-                                        row_dict["Upside to Fair Value"] = f"{'▲' if upside_iv >= 0 else '▼'}{abs(upside_iv):.1f}%"
-                                        row_dict[f"{val_years}Y Target"] = f"{_val_trade_sym}{fv:,.2f}"
-                                        row_dict["Verdict"] = verdict
-                                        model_rows.append(row_dict)
-                                    # Add Average (Moatlyx Value) summary row
-                                    avg_upside_iv = compute_upside_to_fair_value(simple_iv, current_price) or 0.0
-                                    avg_row_name = "⭐ Moatlyx Value (ממוצע)" if is_he_tab4 else "⭐ Moatlyx Value (Average)"
-                                    avg_row = {"Model": avg_row_name}
-                                    if _val_fin_curr != _val_trade_curr:
-                                        _avg_iv_fin_tbl = sum(v.get('intrinsic_value_fin', v['intrinsic_value']) for v in val_models.values()) / len(val_models)
-                                        avg_row[f"Today Native ({_val_fin_curr})"] = f"{_val_fin_sym}{_avg_iv_fin_tbl:,.2f}"
-                                    avg_row[_iv_col_lbl] = f"{_val_trade_sym}{simple_iv:,.2f}"
-                                    avg_row["Upside to Fair Value"] = f"{'▲' if avg_upside_iv >= 0 else '▼'}{abs(avg_upside_iv):.1f}%"
-                                    avg_row[f"{val_years}Y Target"] = f"{_val_trade_sym}{simple_fp:,.2f}"
-                                    avg_row["Verdict"] = "✅" if simple_iv >= current_price else "❌"
-                                    model_rows.append(avg_row)
-                                    st.dataframe(pd.DataFrame(model_rows).set_index("Model"), use_container_width=True)
-
-                                    st.markdown("---")
+                                    st.markdown(f"#### {'🔍 פירוט מתודולוגיה לכל מודל' if is_he_tab4 else '🔍 Model Methodology Details'}")
                                     # Individual detail expandable per model
                                     for idx, (name, val_data) in enumerate(val_models.items(), 1):
                                         with st.expander(f"{idx}. {name}"):
