@@ -384,11 +384,11 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
 
         preset = st.session_state.scr_preset
         preset_defaults = {
-            "all":     {"score": 0,  "mos": -80, "rev_g": -30, "gm": 0,  "fcf_m": -20, "debt": 100, "r40": -50, "roe": -50, "sh": 20.0},
-            "buffett": {"score": 65, "mos": -10, "rev_g": 4,   "gm": 40, "fcf_m": 12,  "debt": 45,  "r40": 15,  "roe": 15,  "sh": 1.0},
-            "rule40":  {"score": 60, "mos": -80, "rev_g": 12,  "gm": 50, "fcf_m": 15,  "debt": 65,  "r40": 40,  "roe": 0,   "sh": 10.0},
-            "value":   {"score": 60, "mos": 15,  "rev_g": 0,   "gm": 25, "fcf_m": 8,   "debt": 60,  "r40": 0,   "roe": 10,  "sh": 5.0},
-            "cash":    {"score": 65, "mos": -20, "rev_g": 2,   "gm": 35, "fcf_m": 20,  "debt": 40,  "r40": 20,  "roe": 12,  "sh": 1.0},
+            "all":     {"score": 0,  "mos": -300, "rev_g": -50, "gm": 0,  "fcf_m": -50, "debt": 100, "r40": -50, "roe": -50, "sh": 20.0},
+            "buffett": {"score": 65, "mos": -10,  "rev_g": 4,   "gm": 40, "fcf_m": 12,  "debt": 45,  "r40": 15,  "roe": 15,  "sh": 1.0},
+            "rule40":  {"score": 60, "mos": -300, "rev_g": 12,  "gm": 50, "fcf_m": 15,  "debt": 65,  "r40": 40,  "roe": 0,   "sh": 10.0},
+            "value":   {"score": 60, "mos": 15,   "rev_g": 0,   "gm": 25, "fcf_m": 8,   "debt": 60,  "r40": 0,   "roe": 10,  "sh": 5.0},
+            "cash":    {"score": 65, "mos": -20,  "rev_g": 2,   "gm": 35, "fcf_m": 20,  "debt": 40,  "r40": 20,  "roe": 12,  "sh": 1.0},
         }[preset]
 
         preset_desc_map = {
@@ -400,7 +400,7 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
         }
         st.info(preset_desc_map[preset])
 
-        # Interactive Search + Sliders
+        # Interactive Search + Sliders (strictly enforced — zero below-threshold leaks!)
         search_q = st.text_input(
             "🔎 חיפוש מהיר לפי טיקר או שם חברה:" if is_he else "🔎 Quick Search by Ticker or Company Name:",
             value="",
@@ -412,40 +412,60 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
         f_col1, f_col2, f_col3 = st.columns(3)
         sel_secs = f_col1.multiselect("סקטורים:" if is_he else "Sectors:", options=all_secs, default=[], key=f"f_sec_{preset}")
         min_score = f_col2.slider("מינימום ציון איכות (0–100)" if is_he else "Min Quality Score", 0, 95, int(preset_defaults["score"]), key=f"f_sc_{preset}")
-        min_mos = f_col3.slider("מינימום מרווח ביטחון / אפסייד (%)" if is_he else "Min Margin of Safety (%)", -80, 80, int(preset_defaults["mos"]), key=f"f_mos_{preset}")
+        min_mos = f_col3.slider("מינימום מרווח ביטחון / אפסייד (%)" if is_he else "Min Margin of Safety (%)", -300, 80, int(preset_defaults["mos"]), step=5, key=f"f_mos_{preset}")
 
         f_col4, f_col5, f_col6 = st.columns(3)
-        min_rev_g = f_col4.slider("מינימום צמיחת הכנסות (%)" if is_he else "Min Revenue Growth (%)", -30, 50, int(preset_defaults["rev_g"]), key=f"f_rg_{preset}")
-        min_fcf_m = f_col5.slider("מינימום שולי FCF (%)" if is_he else "Min FCF Margin (%)", -20, 45, int(preset_defaults["fcf_m"]), key=f"f_fcf_{preset}")
-        max_debt = f_col6.slider("מקסימום חוב לנכסים (%)" if is_he else "Max Debt / Assets (%)", 10, 100, int(preset_defaults["debt"]), key=f"f_dbt_{preset}")
+        min_rev_g = f_col4.slider("מינימום צמיחת הכנסות (%)" if is_he else "Min Revenue Growth (%)", -50, 50, int(preset_defaults["rev_g"]), step=5, key=f"f_rg_{preset}")
+        min_fcf_m = f_col5.slider("מינימום שולי FCF (%)" if is_he else "Min FCF Margin (%)", -50, 45, int(preset_defaults["fcf_m"]), step=5, key=f"f_fcf_{preset}")
+        max_debt = f_col6.slider("מקסימום חוב לנכסים (%)" if is_he else "Max Debt / Assets (%)", 10, 100, int(preset_defaults["debt"]), step=5, key=f"f_dbt_{preset}")
 
-        # Apply filters
+        # Apply STRICT filters (Layer A Item 6: every active threshold is enforced with zero below-threshold leaks!)
         filtered = []
         for s in all_stocks:
             if search_q and (search_q not in str(s.get("ticker", "")).upper() and search_q not in str(s.get("name", "")).upper()):
                 continue
             if sel_secs and s.get("sector") not in sel_secs:
                 continue
-            if (s.get("composite_score") or 0) < min_score:
+            sc_v = _sfloat(s.get("composite_score"))
+            if sc_v is None or sc_v < min_score:
                 continue
-            mos_v = s.get("margin_of_safety")
-            if min_mos > -80 and (mos_v is None or mos_v < min_mos):
+            # Strictly enforce Margin of Safety: whenever > -300%, exclude BOTH N/A/suspect AND any stock below threshold;
+            # even at -300%, never pass any numeric value below min_mos.
+            mos_v = _sfloat(s.get("margin_of_safety"))
+            if min_mos > -300:
+                if mos_v is None or mos_v < min_mos:
+                    continue
+            elif mos_v is not None and mos_v < min_mos:
                 continue
-            rg_v = _sfloat(s.get("revenue_growth"))
-            if min_rev_g > -30 and (rg_v is None or rg_v < min_rev_g):
+            # Use sanity-checked revenue growth so N/A* outliers cannot pass a Min Revenue Growth filter
+            rg_v = _sfloat(s.get("revenue_growth_clean"))
+            if min_rev_g > -50:
+                if rg_v is None or rg_v < min_rev_g:
+                    continue
+            elif rg_v is not None and rg_v < min_rev_g:
                 continue
             fm_v = _sfloat(s.get("fcf_margin"))
-            if min_fcf_m > -20 and (fm_v is None or fm_v < min_fcf_m):
+            if min_fcf_m > -50:
+                if fm_v is None or fm_v < min_fcf_m:
+                    continue
+            elif fm_v is not None and fm_v < min_fcf_m:
                 continue
             dr_v = _sfloat(s.get("debt_ratio"))
-            if max_debt < 100 and (dr_v is not None and dr_v > max_debt):
-                continue
-            if preset_defaults["gm"] > 0 and ((_sfloat(s.get("gross_margin")) or 0) < preset_defaults["gm"]):
-                continue
-            if preset_defaults["r40"] > -50 and ((_sfloat(s.get("rule_of_40")) or -99) < preset_defaults["r40"]):
-                continue
-            if preset_defaults["roe"] > -50 and ((_sfloat(s.get("roe")) or -99) < preset_defaults["roe"]):
-                continue
+            if max_debt < 100:
+                if dr_v is None or dr_v > max_debt:
+                    continue
+            if preset_defaults["gm"] > 0:
+                gm_v = _sfloat(s.get("gross_margin"))
+                if gm_v is None or gm_v < preset_defaults["gm"]:
+                    continue
+            if preset_defaults["r40"] > -50:
+                r40_v = _sfloat(s.get("rule_of_40"))
+                if r40_v is None or r40_v < preset_defaults["r40"]:
+                    continue
+            if preset_defaults["roe"] > -50:
+                roe_v = _sfloat(s.get("roe"))
+                if roe_v is None or roe_v < preset_defaults["roe"]:
+                    continue
             if preset_defaults["sh"] < 20.0:
                 sh_chg = _sfloat(s.get("share_change_pct"))
                 if sh_chg is not None and sh_chg > preset_defaults["sh"]:
@@ -454,14 +474,40 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
 
         # Sort Value preset by Margin of Safety, others by Composite Score
         if preset == "value":
-            filtered.sort(key=lambda x: (x.get("margin_of_safety") or -999, x.get("composite_score") or 0), reverse=True)
+            filtered.sort(key=lambda x: (x.get("margin_of_safety") if x.get("margin_of_safety") is not None else -999, x.get("composite_score") or 0), reverse=True)
         elif preset == "rule40":
-            filtered.sort(key=lambda x: x.get("rule_of_40") or -999, reverse=True)
+            filtered.sort(key=lambda x: x.get("rule_of_40") if x.get("rule_of_40") is not None else -999, reverse=True)
         else:
             filtered.sort(key=lambda x: x.get("composite_score") or 0, reverse=True)
 
+        _active_rules = [f"Quality ≥ {min_score}"]
+        if min_mos > -300:
+            _active_rules.append(f"MoS ≥ {min_mos:+d}%")
+        if min_rev_g > -50:
+            _active_rules.append(f"Rev Growth ≥ {min_rev_g:+d}%")
+        if min_fcf_m > -50:
+            _active_rules.append(f"FCF Margin ≥ {min_fcf_m:+d}%")
+        if max_debt < 100:
+            _active_rules.append(f"Debt/Assets ≤ {max_debt}%")
+        if sel_secs:
+            _active_rules.append(f"Sectors: {', '.join(sel_secs)}")
+        if search_q:
+            _active_rules.append(f"Query: {search_q}")
+
+        _shown_cnt = min(len(filtered), 60)
+        _filt_mos_vals = [float(x["margin_of_safety"]) for x in filtered if x.get("margin_of_safety") is not None]
+        _filt_sc_vals = [float(x["composite_score"]) for x in filtered if x.get("composite_score") is not None]
+        _bounds_str = ""
+        if filtered:
+            _min_q_s = f"{min(_filt_sc_vals):.1f}" if _filt_sc_vals else "N/A"
+            _min_m_s = f"{min(_filt_mos_vals):+.1f}%" if _filt_mos_vals else "N/A"
+            _bounds_str = (
+                f" · {'מינימום מוצג' if is_he else 'Verified min in results'}: Quality `{_min_q_s}`, MoS `{_min_m_s}`"
+            )
         st.markdown(
-            f"**{'נמצאו' if is_he else 'Found'} `{len(filtered)}` {'מניות תואמות מתוך' if is_he else 'matching stocks out of'} `{len(all_stocks)}`:**"
+            f"**{'נמצאו' if is_he else 'Found'} `{len(filtered)}` {'מניות תואמות מתוך' if is_he else 'matching stocks out of'} `{len(all_stocks)}`** "
+            f"({'מציג' if is_he else 'showing top'} `{_shown_cnt}`) — "
+            f"{'פילטרים פעילים' if is_he else 'Active filters'}: `{' | '.join(_active_rules)}`{_bounds_str}"
         )
 
         if filtered:
