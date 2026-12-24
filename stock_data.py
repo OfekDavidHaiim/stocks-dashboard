@@ -5019,10 +5019,12 @@ def create_combo_chart(df: pd.DataFrame, column_name: str, title: str, color: st
         change_label = tr("yoy_change")
     if x_label is None:
         x_label = tr("year")
+    _fc_lbl = st.session_state.get("fin_currency", "USD") or "USD"
+    _fc_sym = currency_symbol_for(_fc_lbl)
     if value_label is None:
-        value_label = tr("value_billion_usd")
+        value_label = tr("value_billion_usd") if _fc_lbl == "USD" else (f"ערך (מיליארדי {_fc_lbl} {_fc_sym})" if st.session_state.language == "he" else f"Value (Billions {_fc_lbl} {_fc_sym})")
     if y_title is None:
-        y_title = tr("billions_usd")
+        y_title = tr("billions_usd") if _fc_lbl == "USD" else (f"מיליארדים ({_fc_lbl} {_fc_sym})" if st.session_state.language == "he" else f"Billions ({_fc_lbl} {_fc_sym})")
 
     chart_df = df[[column_name]].copy().dropna()
     chart_df['Scaled_Value'] = chart_df[column_name] / divisor
@@ -7335,6 +7337,7 @@ if st.session_state.page_selector == "Dashboard":
             if info:
                 currency = info.get("_trade_currency") or info.get("currency", "USD")
                 st.session_state.currency_symbol = currency_symbol_for(currency)
+                st.session_state["fin_currency"] = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or currency)
 
             if history is not None and not history.empty:
                 # --- Precompute Valuation & Financial Metrics (True 10-Year Historical Series) ---
@@ -8101,6 +8104,20 @@ if st.session_state.page_selector == "Dashboard":
                     time_prefix = tr("timeframe_quarterly").split()[0] if is_quarterly else tr("timeframe_annual").split()[0]
 
                     # ── Data coverage info banner ─────────────────────────────────
+                    # Explicit reporting currency notice for foreign/ADR stocks (never mistake CNY/TWD/EUR for USD!)
+                    _fin_sym_t2 = currency_symbol_for(fin_curr)
+                    if fin_curr != trade_curr:
+                        _curr_note_t2 = (
+                            f"💱 <strong>מטבע דיווח הדוחות: {fin_curr} ({_fin_sym_t2})</strong> — כל נתוני הדוחות והגרפים בטאב זה מוצגים במטבע הדיווח הרשמי של החברה ({fin_curr}), בעוד מחיר המניה נסחר ב-{trade_curr} ({cs()}). שער המרה חי: <code>1 {fin_curr} = {fx_fin_to_trade:.4f} {trade_curr}</code>."
+                            if st.session_state.language == "he"
+                            else f"💱 <strong>Statement Reporting Currency: {fin_curr} ({_fin_sym_t2})</strong> — All statement charts & figures below are reported in the company's official filing currency ({fin_curr}), while shares trade in {trade_curr} ({cs()}). Live FX: <code>1 {fin_curr} = {fx_fin_to_trade:.4f} {trade_curr}</code>."
+                        )
+                        st.markdown(
+                            f'<div style="background:#162233;border:1px solid #2962ff66;border-left:4px solid #2962ff;'
+                            f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#e2e8f0;">'
+                            f'{_curr_note_t2}</div>',
+                            unsafe_allow_html=True,
+                        )
                     if df_fin is not None and not df_fin.empty:
                         n_periods = len(df_fin)
                         _yr_min, _yr_max = str(df_fin.index[0]), str(df_fin.index[-1])
@@ -8250,7 +8267,7 @@ if st.session_state.page_selector == "Dashboard":
                                 key=f"sankey_period_{ticker_input}_{'q' if is_quarterly else 'a'}",
                             )
                             fig_sankey = create_sankey_income_statement(
-                                df_fin, _sel_sk_p, ticker_symbol=ticker_input, currency_sym="$", lang=st.session_state.language
+                                df_fin, _sel_sk_p, ticker_symbol=ticker_input, currency_sym=currency_symbol_for(fin_curr), lang=st.session_state.language
                             )
                             if fig_sankey:
                                 st.plotly_chart(fig_sankey, use_container_width=True)
@@ -11092,22 +11109,14 @@ elif st.session_state.page_selector == "Screener":
         sign  = "+" if (show_plus and val > 0) else ""
         return f'<span style="color:{color};font-weight:600;">{sign}{val:.1f}{suffix}</span>'
 
-    def _fmt_b(val):
-        if val is None:
-            return '<span style="color:#4a5568;">—</span>'
-        abs_v = abs(val)
-        sign = "-" if val < 0 else ""
-        if abs_v >= 1e12:
-            return f"{sign}${abs_v/1e12:.2f}T"
-        if abs_v >= 1e9:
-            return f"{sign}${abs_v/1e9:.2f}B"
-        if abs_v >= 1e6:
-            return f"{sign}${abs_v/1e6:.0f}M"
-        return f"{sign}${abs_v:,.0f}"
+    def _fmt_b(val, curr_code="USD"):
+        if val is None or pd.isna(val):
+            return '<span style="color:#4a5568;">N/A</span>'
+        return fmt_money(val, curr_code, digits=2, show_code_if_non_usd=True)
 
     def _fmt_sh(val):
-        if val is None or val <= 0:
-            return '<span style="color:#4a5568;">—</span>'
+        if val is None or pd.isna(val) or val <= 0:
+            return '<span style="color:#4a5568;">N/A</span>'
         if val >= 1e9:
             return f"{val/1e9:.2f}B"
         if val >= 1e6:
@@ -11115,7 +11124,12 @@ elif st.session_state.page_selector == "Screener":
         return f"{val:,.0f}"
 
     def _score_badge(score, small=False):
-        score = score or 0.0
+        if score is None or pd.isna(score) or float(score) <= 0.01:
+            fs = "11px" if small else "12px"
+            pad = "2px 6px" if small else "3px 8px"
+            return (f'<span style="background:#1e293b;color:#94a3b8;font-weight:700;font-size:{fs};'
+                    f'padding:{pad};border-radius:6px;" title="Insufficient financial data">N/A</span>')
+        score = float(score)
         if score >= 75:
             bg, fg = "#0d3321", "#10b981"
         elif score >= 55:
@@ -11146,38 +11160,57 @@ elif st.session_state.page_selector == "Screener":
 
     def _render_stock_table(stock_list, max_rows=20, key_prefix="overall"):
         """Render spotlight cards + leaderboard table + 15-metric detailed breakdown."""
+        # Exclude insufficient-data stocks (composite_score <= 0.01) from ranked spotlight & leaderboards
+        valid_ranked = [s for s in stock_list if (s.get("composite_score") or 0) > 0.01]
+        insufficient = [s for s in stock_list if (s.get("composite_score") or 0) <= 0.01]
+        display_list = valid_ranked if valid_ranked else stock_list
+
         # ── SPOTLIGHT CARDS ────────────────────────────────────────────────────
-        n_spots = min(5, len(stock_list))
+        n_spots = min(5, len(display_list))
         if n_spots:
             spot_cols = st.columns(n_spots)
-            for i, stock in enumerate(stock_list[:5]):
+            for i, stock in enumerate(display_list[:5]):
                 medal   = medals[i] if i < 3 else f"#{i+1}"
-                score   = stock.get("composite_score", 0)
+                score   = stock.get("composite_score")
                 inc_sc  = stock.get("income_score", score)
                 cf_sc   = stock.get("cashflow_score", score)
                 bs_sc   = stock.get("balance_sheet_score", score)
                 ticker  = stock.get("ticker", "")
                 name    = stock.get("name", ticker)
                 sector  = stock.get("sector", "N/A")
-                price   = stock.get("current_price", 0)
-                mcap    = stock.get("market_cap", 0)
-                mcap_str = f"${mcap/1e12:.2f}T" if mcap >= 1e12 else (f"${mcap/1e9:.1f}B" if mcap >= 1e9 else "N/A")
-                border_c = "#10b981" if score >= 75 else ("#2962ff" if score >= 55 else "#ef4444")
+                price   = stock.get("current_price")
+                mcap    = stock.get("market_cap")
+                price_str = fmt_price(price, stock.get("currency", "USD"))
+                mcap_str  = fmt_money(mcap, "USD") if (mcap and mcap > 0) else "N/A"
+                if price_str != "N/A" and mcap_str != "N/A":
+                    meta_line = f"{price_str} &nbsp;|&nbsp; {mcap_str}"
+                elif price_str != "N/A":
+                    meta_line = price_str
+                elif mcap_str != "N/A":
+                    meta_line = f"Mkt Cap: {mcap_str}"
+                else:
+                    meta_line = "Price: N/A"
+                score_val = float(score) if (score is not None and not pd.isna(score)) else 0.0
+                score_txt = f"{score_val:.1f}" if score_val > 0.01 else "N/A"
+                border_c = "#10b981" if score_val >= 75 else ("#2962ff" if score_val >= 55 else "#64748b")
                 score_c  = border_c
+                inc_txt = f"{float(inc_sc):.0f}" if (inc_sc is not None and not pd.isna(inc_sc) and float(inc_sc) > 0) else "N/A"
+                cf_txt  = f"{float(cf_sc):.0f}"  if (cf_sc  is not None and not pd.isna(cf_sc)  and float(cf_sc)  > 0) else "N/A"
+                bs_txt  = f"{float(bs_sc):.0f}"  if (bs_sc  is not None and not pd.isna(bs_sc)  and float(bs_sc)  > 0) else "N/A"
                 spot_cols[i].markdown(
                     f'<div style="background:#1c2030;border:1px solid {border_c};border-top:3px solid {border_c};'
                     f'border-radius:10px;padding:14px 12px;text-align:center;min-height:210px;">'
                     f'<div style="font-size:22px;margin-bottom:2px;">{medal}</div>'
                     f'<div style="color:#fff;font-weight:800;font-size:18px;font-family:Outfit,Rubik,sans-serif;">{ticker}</div>'
                     f'<div style="color:#848e9c;font-size:10px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name[:22]}</div>'
-                    f'<div style="color:{score_c};font-weight:800;font-size:26px;line-height:1;">{score:.1f}</div>'
+                    f'<div style="color:{score_c};font-weight:800;font-size:26px;line-height:1;">{score_txt}</div>'
                     f'<div style="color:#848e9c;font-size:9px;margin-bottom:6px;">TOTAL SCORE</div>'
                     f'<div style="display:flex;justify-content:center;gap:4px;margin-bottom:8px;font-size:9px;">'
-                    f'<span style="background:#131722;color:#60a5fa;padding:2px 5px;border-radius:4px;" title="Income Statement Score">Inc: {inc_sc:.0f}</span>'
-                    f'<span style="background:#131722;color:#10b981;padding:2px 5px;border-radius:4px;" title="Cash Flow Score">CF: {cf_sc:.0f}</span>'
-                    f'<span style="background:#131722;color:#f59e0b;padding:2px 5px;border-radius:4px;" title="Balance Sheet Score">BS: {bs_sc:.0f}</span>'
+                    f'<span style="background:#131722;color:#60a5fa;padding:2px 5px;border-radius:4px;" title="Income Statement Score">Inc: {inc_txt}</span>'
+                    f'<span style="background:#131722;color:#10b981;padding:2px 5px;border-radius:4px;" title="Cash Flow Score">CF: {cf_txt}</span>'
+                    f'<span style="background:#131722;color:#f59e0b;padding:2px 5px;border-radius:4px;" title="Balance Sheet Score">BS: {bs_txt}</span>'
                     f'</div>'
-                    f'<div style="color:#d1d4dc;font-size:11px;">${price:,.2f} &nbsp;|&nbsp; {mcap_str}</div>'
+                    f'<div style="color:#d1d4dc;font-size:11px;">{meta_line}</div>'
                     f'<div style="color:#848e9c;font-size:9px;margin-top:3px;">{sector}</div>'
                     f'</div>',
                     unsafe_allow_html=True
@@ -11191,7 +11224,7 @@ elif st.session_state.page_selector == "Screener":
             h.markdown(f'<span style="color:#848e9c;font-size:10px;font-weight:700;text-transform:uppercase;">{label}</span>', unsafe_allow_html=True)
         st.markdown('<hr style="border-color:#2a2e39;margin:4px 0 6px 0;">', unsafe_allow_html=True)
 
-        for rank_idx, stock in enumerate(stock_list[:max_rows], start=1):
+        for rank_idx, stock in enumerate(display_list[:max_rows], start=1):
             ticker  = stock.get("ticker", "")
             name    = stock.get("name", ticker)
             score   = stock.get("composite_score", 0)
@@ -11230,26 +11263,27 @@ elif st.session_state.page_selector == "Screener":
             <thead><tr style="background:#131722;color:#848e9c;text-transform:uppercase;font-size:10px;border-bottom:2px solid #2a2e39;">
                 <th style="padding:8px;text-align:left;"># / Ticker</th>
                 <th style="padding:8px;text-align:center;">Income Score</th>
-                <th style="padding:8px;text-align:right;">1. Total Revenue (YoY)</th>
-                <th style="padding:8px;text-align:right;">2. Gross Profit (YoY)</th>
-                <th style="padding:8px;text-align:right;">3. Op. / Net Income (YoY)</th>
+                <th style="padding:8px;text-align:right;">1. Total Revenue (FY, YoY)</th>
+                <th style="padding:8px;text-align:right;">2. Gross Profit (FY, YoY)</th>
+                <th style="padding:8px;text-align:right;">3. Op. / Net Income (FY, YoY)</th>
                 <th style="padding:8px;text-align:right;">4. Cost of Revenue (Cost/Rev%)</th>
-                <th style="padding:8px;text-align:center;">5. Gross Margin %</th>
-                <th style="padding:8px;text-align:center;">6. Op / Net Margin %</th>
-                <th style="padding:8px;text-align:right;">7. Diluted EPS (YoY)</th>
+                <th style="padding:8px;text-align:center;">5. Gross Margin % (FY)</th>
+                <th style="padding:8px;text-align:center;">6. Op / Net Margin % (FY)</th>
+                <th style="padding:8px;text-align:right;">7. Diluted EPS (FY, YoY)</th>
                 <th style="padding:8px;text-align:right;">8. Shares Out. (Chg/Yr)</th>
             </tr></thead><tbody>"""
-            for idx_s, st_row in enumerate(stock_list[:max_rows], start=1):
+            for idx_s, st_row in enumerate(display_list[:max_rows], start=1):
                 t_sym = st_row.get("ticker", "")
+                _st_curr = st_row.get("fin_currency") or st_row.get("currency") or "USD"
                 inc_s = st_row.get("income_score", st_row.get("composite_score", 0))
-                rev_s = f"{_fmt_b(st_row.get('total_revenue'))} ({_cell(st_row.get('revenue_growth'), good_above=5)})"
-                gp_s  = f"{_fmt_b(st_row.get('gross_profit'))} ({_cell(st_row.get('gross_profit_growth'), good_above=5)})"
-                ni_s  = f"{_fmt_b(st_row.get('operating_income'))} / {_fmt_b(st_row.get('net_income'))} ({_cell(st_row.get('earnings_growth'), good_above=5)})"
-                cr_s  = f"{_fmt_b(st_row.get('cost_of_revenue'))} ({_cell(st_row.get('cost_to_revenue_pct'), good_above=60, invert=True, show_plus=False)})"
+                rev_s = f"{_fmt_b(st_row.get('total_revenue'), _st_curr)} ({_cell(st_row.get('revenue_growth'), good_above=5)})"
+                gp_s  = f"{_fmt_b(st_row.get('gross_profit'), _st_curr)} ({_cell(st_row.get('gross_profit_growth'), good_above=5)})"
+                ni_s  = f"{_fmt_b(st_row.get('operating_income'), _st_curr)} / {_fmt_b(st_row.get('net_income'), _st_curr)} ({_cell(st_row.get('earnings_growth'), good_above=5)})"
+                cr_s  = f"{_fmt_b(st_row.get('cost_of_revenue'), _st_curr)} ({_cell(st_row.get('cost_to_revenue_pct'), good_above=60, invert=True, show_plus=False)})"
                 gm_s  = _cell(st_row.get("gross_margin"), good_above=35, show_plus=False)
                 pm_s  = f"{_cell(st_row.get('operating_margin'), good_above=12, show_plus=False)} / {_cell(st_row.get('net_margin'), good_above=10, show_plus=False)}"
                 eps_v = st_row.get("diluted_eps")
-                eps_str = f"${eps_v:.2f}" if eps_v is not None else "—"
+                eps_str = fmt_price(eps_v, _st_curr) if (eps_v is not None and not pd.isna(eps_v) and eps_v > 0) else (f"{fmt_num(eps_v, 2)}" if (eps_v is not None and not pd.isna(eps_v)) else "N/A")
                 eps_s = f"{eps_str} ({_cell(st_row.get('eps_growth'), good_above=5)})"
                 sh_s  = f"{_fmt_sh(st_row.get('shares_outstanding'))} ({_cell(st_row.get('share_change_pct'), good_above=0.5, invert=True)})"
                 r_bg  = "#1c2030" if idx_s % 2 == 0 else "#161b2d"
@@ -11281,16 +11315,17 @@ elif st.session_state.page_selector == "Screener":
                 <th style="padding:8px;text-align:right;">14. Cash on Hand (Cash/Debt)</th>
                 <th style="padding:8px;text-align:center;">15. Leverage Ratios (Debt/Assets | Liab/Assets | D/E)</th>
             </tr></thead><tbody>"""
-            for idx_s, st_row in enumerate(stock_list[:max_rows], start=1):
+            for idx_s, st_row in enumerate(display_list[:max_rows], start=1):
                 t_sym = st_row.get("ticker", "")
+                _st_curr = st_row.get("fin_currency") or st_row.get("currency") or "USD"
                 cf_s  = st_row.get("cashflow_score", st_row.get("composite_score", 0))
                 bs_s  = st_row.get("balance_sheet_score", st_row.get("composite_score", 0))
-                fcf_cell = f"{_fmt_b(st_row.get('free_cash_flow'))} ({_cell(st_row.get('fcf_margin'), good_above=10, show_plus=False)} | {_cell(st_row.get('fcf_growth'), good_above=5)})"
-                ocf_cell = f"{_fmt_b(st_row.get('operating_cash_flow'))} ({_cell(st_row.get('ocf_margin'), good_above=12, show_plus=False)} | {_cell(st_row.get('ocf_growth'), good_above=5)})"
-                ast_cell = f"{_fmt_b(st_row.get('total_assets'))} ({_cell(st_row.get('roa'), good_above=8, show_plus=False)} / {_cell(st_row.get('roe'), good_above=15, show_plus=False)})"
-                lib_cell = f"{_fmt_b(st_row.get('total_liabilities'))} ({_cell(st_row.get('balance_ratio'), suffix='x', good_above=1.5, show_plus=False)})"
-                dbt_cell = f"{_fmt_b(st_row.get('total_debt'))} ({_fmt_b(st_row.get('net_debt'))})"
-                csh_cell = f"{_fmt_b(st_row.get('total_cash'))} ({_cell(st_row.get('cash_to_debt'), suffix='x', good_above=0.8, show_plus=False)})"
+                fcf_cell = f"{_fmt_b(st_row.get('free_cash_flow'), _st_curr)} ({_cell(st_row.get('fcf_margin'), good_above=10, show_plus=False)} | {_cell(st_row.get('fcf_growth'), good_above=5)})"
+                ocf_cell = f"{_fmt_b(st_row.get('operating_cash_flow'), _st_curr)} ({_cell(st_row.get('ocf_margin'), good_above=12, show_plus=False)} | {_cell(st_row.get('ocf_growth'), good_above=5)})"
+                ast_cell = f"{_fmt_b(st_row.get('total_assets'), _st_curr)} ({_cell(st_row.get('roa'), good_above=8, show_plus=False)} / {_cell(st_row.get('roe'), good_above=15, show_plus=False)})"
+                lib_cell = f"{_fmt_b(st_row.get('total_liabilities'), _st_curr)} ({_cell(st_row.get('balance_ratio'), suffix='x', good_above=1.5, show_plus=False)})"
+                dbt_cell = f"{_fmt_b(st_row.get('total_debt'), _st_curr)} ({_fmt_b(st_row.get('net_debt'), _st_curr)})"
+                csh_cell = f"{_fmt_b(st_row.get('total_cash'), _st_curr)} ({_cell(st_row.get('cash_to_debt'), suffix='x', good_above=0.8, show_plus=False)})"
                 lev_cell = (
                     f"{_cell(st_row.get('debt_ratio'), good_above=35, invert=True, show_plus=False)} | "
                     f"{_cell(st_row.get('liab_to_assets_pct'), good_above=60, invert=True, show_plus=False)} | "

@@ -190,6 +190,13 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
     st.markdown(
         f"### 🔥 {'Screener 2.0 — מפת חום (Heatmap), פילטרים חכמים וצייד מציאות' if is_he else 'Screener 2.0 — Interactive Market Heatmap, Legend Presets & Bargain Hunter'}"
     )
+    st.caption(
+        "חקר וסינון אינטראקטיבי על כלל המניות הסרוקות (לעומת טבלאות ה-Top 20/Top 10 למטה שמדרגות קבוע לפי 15 מדדי דוחות). מניות עם נתונים חסרים מוחרגות מדירוג ה-0.0."
+        if is_he
+        else "Interactive filtering & heatmap across all scanned stocks (distinct from the fixed 15-Metric Top-20 / Sector Top-10 Leaderboard below). Stocks with insufficient data are excluded from 0.0 rankings."
+    )
+    # Exclude insufficient-data rows (composite_score <= 0.01) so they never appear as fake 0.0 scores
+    all_stocks = [s for s in all_stocks if (s.get("composite_score") or 0) > 0.01]
 
     _v2_opts = {
         "heatmap": "🗺️ " + ("מפת חום אינטראקטיבית (Finviz Heatmap)" if is_he else "Interactive Sector Heatmap (Treemap)"),
@@ -468,23 +475,24 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
                 )
                 st.plotly_chart(fig_q, use_container_width=True)
 
-            # Interactive filtered rows with 1-click Open Dashboard buttons
+            # Interactive filtered rows with 1-click Open Dashboard buttons (never $0.00 or fake 0.0!)
+            from formatting import fmt_price as _fmt_p
             df_show = pd.DataFrame([
                 {
                     "Ticker": r["ticker"],
                     "Company": r.get("name", "")[:26],
                     "Sector": r.get("sector", ""),
-                    "Quality": round(r.get("composite_score", 0), 1),
-                    "Price": f"${r.get('current_price', 0):,.2f}",
-                    "P/E": f"{r['est_pe']:.1f}x" if r.get("est_pe") is not None else "N/A",
-                    "Est. Fair Value": f"${r['est_fair_value']:,.2f}" if r.get("est_fair_value") else "N/A",
+                    "Quality (FY)": round(r["composite_score"], 1) if (r.get("composite_score") or 0) > 0.01 else "N/A",
+                    "Price (USD)": _fmt_p(r.get("current_price"), r.get("currency", "USD")),
+                    "P/E (FY)": f"{r['est_pe']:.1f}x" if r.get("est_pe") is not None else "N/A",
+                    "Est. Fair Value": _fmt_p(r.get("est_fair_value"), "USD"),
                     "Margin of Safety": f"{r['margin_of_safety']:+.1f}%" if r.get("margin_of_safety") is not None else "N/A",
-                    "Rev Growth": f"{r['revenue_growth']:+.1f}%" if r.get("revenue_growth") is not None else "N/A",
-                    "Gross Margin": f"{r['gross_margin']:.1f}%" if r.get("gross_margin") is not None else "N/A",
-                    "FCF Margin": f"{r['fcf_margin']:.1f}%" if r.get("fcf_margin") is not None else "N/A",
-                    "Rule of 40": f"{r['rule_of_40']:.1f}%",
-                    "ROIC": f"{r['est_roic']:.1f}%" if r.get("est_roic") is not None else "N/A",
-                    "ROE": f"{r['roe']:.1f}%" if r.get("roe") is not None else "N/A",
+                    "Rev Growth (FY)": f"{r['revenue_growth']:+.1f}%" if r.get("revenue_growth") is not None else "N/A",
+                    "Gross Margin (FY)": f"{r['gross_margin']:.1f}%" if r.get("gross_margin") is not None else "N/A",
+                    "FCF Margin (FY)": f"{r['fcf_margin']:.1f}%" if r.get("fcf_margin") is not None else "N/A",
+                    "Rule of 40": f"{r['rule_of_40']:.1f}%" if r.get("rule_of_40") is not None else "N/A",
+                    "ROIC (FY)": f"{r['est_roic']:.1f}%" if r.get("est_roic") is not None else "N/A",
+                    "ROE (FY)": f"{r['roe']:.1f}%" if r.get("roe") is not None else "N/A",
                 }
                 for r in filtered[:60]
             ])
