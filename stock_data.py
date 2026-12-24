@@ -9589,11 +9589,13 @@ if st.session_state.page_selector == "Dashboard":
                                 {f'<div style="color:#848e9c;font-size:10px;margin-top:4px;">{subtitle}</div>' if subtitle else ''}
                             </div>""", unsafe_allow_html=True)
 
+                        _m1_stock_lbl = "תשואת מניה (1M)" if st.session_state.language == "he" else "Stock 1M Return"
+                        _m1_sect_lbl  = "תשואת סקטור (1M)" if st.session_state.language == "he" else "Sector 1M Return"
                         _mini_card(col_s1, tr("stock_momentum"),   _fmt_ret(sd["stock_return_3m"]), "3M")
                         _mini_card(col_s2, tr("sector_momentum"),  _fmt_ret(sd["etf_return_3m"]),   f"{etf_ticker} · 3M")
                         _mini_card(col_s3, tr("divergence_score"), _fmt_div(divergence),             tr("divergence_explanation"))
-                        _mini_card(col_s4, tr("stock_momentum"),   _fmt_ret(sd["stock_return_1m"]), "1M")
-                        _mini_card(col_s5, tr("sector_momentum"),  _fmt_ret(sd["etf_return_1m"]),   f"{etf_ticker} · 1M")
+                        _mini_card(col_s4, _m1_stock_lbl,          _fmt_ret(sd["stock_return_1m"]), "1M")
+                        _mini_card(col_s5, _m1_sect_lbl,           _fmt_ret(sd["etf_return_1m"]),   f"{etf_ticker} · 1M")
 
                         st.markdown("<br>", unsafe_allow_html=True)
 
@@ -9676,12 +9678,52 @@ if st.session_state.page_selector == "Dashboard":
 
                     st.markdown("---")
 
-                    # ── SECTION B: NEWS FEED ──────────────────────────────────────────
+                    # ── SECTION B: NEWS FEED & HEADLINE SENTIMENT ─────────────────────
                     st.subheader(tr("news_feed"))
-                    news_list = fetch_stock_news(ticker_input, limit=8)
+                    raw_news_list = fetch_stock_news(ticker_input, limit=16)
 
-                    if news_list:
-                        for item in news_list:
+                    if raw_news_list:
+                        # 1. Rank & filter by direct relevance to ticker or company name
+                        _co_tokens = [ticker_input.lower()]
+                        _ln_clean = str(info.get("longName") or info.get("shortName") or "").lower()
+                        for _w in _ln_clean.replace(",", " ").replace(".", " ").split():
+                            if len(_w) >= 4 and _w not in ("inc", "corp", "corporation", "company", "limited", "group", "holdings", "technologies", "international"):
+                                _co_tokens.append(_w)
+                                break
+                        _direct_hits = [it for it in raw_news_list if any(tok in str(it.get("title", "")).lower() for tok in _co_tokens)]
+                        _other_hits  = [it for it in raw_news_list if it not in _direct_hits]
+                        news_list = (_direct_hits + _other_hits)[:8]
+
+                        # 2. Financial headline sentiment scoring (transparent lexicon-based)
+                        _POS_W = ("beat", "beats", "surge", "surges", "soar", "soars", "rally", "rallies", "upgrade", "upgraded", "record", "growth", "strong", "bullish", "buy", "outperform", "profit", "gains", "jumps", "boost", "partnership", "ai", "dividend", "buyback", "raises")
+                        _NEG_W = ("miss", "misses", "drop", "drops", "plunge", "plunges", "fall", "falls", "downgrade", "downgraded", "lawsuit", "sues", "investigation", "probe", "cut", "cuts", "decline", "declines", "slump", "layoff", "layoffs", "risk", "warning", "bearish", "sell", "loss", "weak", "antitrust")
+                        def _score_headline(txt):
+                            words = [w.strip(".,!?:;\"'()[]") for w in str(txt or "").lower().split()]
+                            pos_c = sum(1 for w in words if w in _POS_W)
+                            neg_c = sum(1 for w in words if w in _NEG_W)
+                            if pos_c > neg_c:
+                                return "bull", ("🟢 חיובי" if st.session_state.language == "he" else "🟢 Bullish"), "#089981"
+                            if neg_c > pos_c:
+                                return "bear", ("🔴 שלילי" if st.session_state.language == "he" else "🔴 Bearish"), "#f23645"
+                            return "neut", ("⚪ ניטרלי" if st.session_state.language == "he" else "⚪ Neutral"), "#94a3b8"
+
+                        _scored_news = [(it, _score_headline(it.get("title", ""))) for it in news_list]
+                        _n_bull = sum(1 for _, (k, _, _) in _scored_news if k == "bull")
+                        _n_neut = sum(1 for _, (k, _, _) in _scored_news if k == "neut")
+                        _n_bear = sum(1 for _, (k, _, _) in _scored_news if k == "bear")
+                        _rel_pct = int(round(len([it for it in news_list if it in _direct_hits]) / max(1, len(news_list)) * 100))
+                        st.markdown(
+                            f'<div style="background:#161b2d;border:1px solid #2a2e39;border-radius:8px;padding:10px 16px;margin-bottom:14px;font-size:13px;color:#cbd5e1;">'
+                            f'🧭 <b>{"סיכום סנטימנט כותרות" if st.session_state.language == "he" else "Headline Sentiment Summary"}:</b> '
+                            f'<span style="color:#10b981;font-weight:700;">🟢 {_n_bull} Bullish</span> &nbsp;·&nbsp; '
+                            f'<span style="color:#94a3b8;font-weight:700;">⚪ {_n_neut} Neutral</span> &nbsp;·&nbsp; '
+                            f'<span style="color:#ef4444;font-weight:700;">🔴 {_n_bear} Bearish</span> &nbsp;|&nbsp; '
+                            f'<span style="color:#60a5fa;">🎯 Direct {ticker_input} Relevance: {_rel_pct}%</span>'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+
+                        for item, (_sk, _s_lbl, _s_col) in _scored_news:
                             title = item.get("title", "")
                             publisher = item.get("publisher", "Yahoo Finance")
                             link = item.get("link", "")
@@ -9692,9 +9734,12 @@ if st.session_state.page_selector == "Dashboard":
                                 publisher = translate_text(publisher)
 
                             st.markdown(
-                                f'<div style="background:#1c2030;border:1px solid #2a2e39;border-left:3px solid #2962ff;'
+                                f'<div style="background:#1c2030;border:1px solid #2a2e39;border-left:3px solid {_s_col};'
                                 f'border-radius:8px;padding:14px 18px;margin-bottom:12px;">'
-                                f'<div style="font-size:16px;font-weight:700;color:#ffffff;margin-bottom:6px;font-family:Outfit,Rubik,sans-serif;">{title}</div>'
+                                f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:6px;">'
+                                f'<div style="font-size:16px;font-weight:700;color:#ffffff;font-family:Outfit,Rubik,sans-serif;">{title}</div>'
+                                f'<span style="background:#131722;border:1px solid {_s_col}55;color:{_s_col};font-size:11px;font-weight:700;padding:2px 8px;border-radius:12px;white-space:nowrap;">{_s_lbl}</span>'
+                                f'</div>'
                                 f'<div style="font-size:12px;color:#848e9c;margin-bottom:8px;">{tr("published_by").format(publisher=publisher, date=date_str)}</div>'
                                 f'<a href="{link}" target="_blank" style="color:#60a5fa;font-weight:700;font-size:13px;text-decoration:none;">🔗 {tr("read_article")} →</a>'
                                 f'</div>',

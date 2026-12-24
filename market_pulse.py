@@ -126,27 +126,41 @@ def render_market_pulse_page(
     tnx_s = batch_data.get("^TNX", pd.Series(dtype=float))
 
     vix_val = float(vix_s.iloc[-1]) if not vix_s.empty else 18.0
-    spy_above_200 = (float(spy_s.iloc[-1]) > float(spy_s.tail(200).mean())) if len(spy_s) >= 200 else True
+    spy_last = float(spy_s.iloc[-1]) if not spy_s.empty else None
+    spy_sma200 = float(spy_s.tail(200).mean()) if len(spy_s) >= 200 else None
+    spy_above_200 = (spy_last > spy_sma200) if (spy_last is not None and spy_sma200 is not None) else True
     tnx_val = float(tnx_s.iloc[-1]) if not tnx_s.empty else 4.2
+    _vix_lbl = ("נמוך (Low)" if is_he else "Low") if vix_val < 18 else (("בינוני (Moderate)" if is_he else "Moderate") if vix_val < 25 else ("גבוה (High)" if is_he else "High"))
+    _spy_diff_str = f" ({((spy_last - spy_sma200) / spy_sma200 * 100.0):+.1f}%)" if (spy_last and spy_sma200 and spy_sma200 > 0) else ""
+    _mp_ts = pd.Timestamp.utcnow().strftime("%Y-%m-%d %H:%M UTC")
 
     if vix_val < 18 and spy_above_200:
-        reg_en, reg_he, reg_col, reg_bg = "RISK-ON BULLISH REGIME", "מצב שוק: Risk-On חיובי (מגמת עלייה רגועה)", "#089981", "#0d2b1f"
-    elif vix_val >= 25 or not spy_above_200:
-        reg_en, reg_he, reg_col, reg_bg = "DEFENSIVE / HIGH-VOLATILITY REGIME", "מצב שוק: זהירות / תנודתיות גבוהה (Risk-Off)", "#f23645", "#2b0f0f"
+        reg_en, reg_he, reg_col, reg_bg = "RISK-ON BULLISH REGIME", "מצב שוק: Risk-On חיובי", "#089981", "#0d2b1f"
+        reg_why = (f"נגזר מ-VIX נמוך ({vix_val:.1f} < 18) + SPY מעל ממוצע 200 ימים{_spy_diff_str}." if is_he else f"Derived from Low VIX ({vix_val:.1f} < 18) + SPY trading above its 200-day SMA{_spy_diff_str}.")
+    elif vix_val >= 25:
+        reg_en, reg_he, reg_col, reg_bg = "HIGH-VOLATILITY / STRESS REGIME", "מצב שוק: תנודתיות גבוהה (Risk-Off)", "#f23645", "#2b0f0f"
+        reg_why = (f"נגזר מ-VIX גבוה ({vix_val:.1f} ≥ 25) המעיד על לחץ שוק מוגבר." if is_he else f"Derived from elevated VIX ({vix_val:.1f} ≥ 25), signaling heightened market stress.")
+    elif not spy_above_200:
+        reg_en, reg_he, reg_col, reg_bg = "CAUTIOUS / BELOW 200-SMA TREND", "מצב שוק: זהירות (SPY מתחת ל-200DMA)", "#f0b90b", "#2a220e"
+        reg_why = (f"ה-VIX רגוע ({vix_val:.1f} — {_vix_lbl}), אך SPY נסחר מתחת לממוצע 200 ימים{_spy_diff_str} — לכן הסטטוס זהיר ולא תנודתיות גבוהה." if is_he else f"VIX is calm ({vix_val:.1f} — {_vix_lbl}), but SPY is below its 200-day SMA{_spy_diff_str} — trend caution rather than volatility spike.")
     else:
         reg_en, reg_he, reg_col, reg_bg = "NEUTRAL / SELECTIVE REGIME", "מצב שוק: ניטרלי / סלקטיבי", "#f0b90b", "#2a220e"
+        reg_why = (f"נגזר מ-VIX בינוני ({vix_val:.1f}) + SPY מעל ממוצע 200 ימים{_spy_diff_str}." if is_he else f"Derived from moderate VIX ({vix_val:.1f}) + SPY above its 200-day SMA{_spy_diff_str}.")
 
     st.markdown(
         f'<div style="background:{reg_bg};border:1px solid {reg_col};border-left:5px solid {reg_col};'
-        f'border-radius:10px;padding:14px 18px;margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
+        f'border-radius:10px;padding:14px 18px;margin-bottom:18px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
         f'<div><span style="background:{reg_col};color:#fff;font-weight:800;font-size:12px;padding:4px 10px;border-radius:6px;">{reg_he if is_he else reg_en}</span>'
         f'<span style="color:#d1d4dc;font-size:13px;margin-inline-start:12px;">'
-        f'VIX: <b>{vix_val:.1f}</b> &nbsp;|&nbsp; US 10Y: <b>{tnx_val:.2f}%</b> &nbsp;|&nbsp; SPY vs 200-SMA: <b>{"Above ↑" if spy_above_200 else "Below ↓"}</b>'
-        f'</span></div></div>',
+        f'VIX: <b>{vix_val:.1f} ({_vix_lbl})</b> &nbsp;|&nbsp; US 10Y: <b>{tnx_val:.2f}%</b> &nbsp;|&nbsp; SPY vs 200-SMA: <b>{"Above ↑" if spy_above_200 else "Below ↓"}{_spy_diff_str}</b>'
+        f'</span></div>'
+        f'<span style="color:#94a3b8;font-size:11px;">🕒 As of {_mp_ts}</span></div>'
+        f'<div style="color:#cbd5e1;font-size:12px;margin-top:8px;">ℹ️ {reg_why}</div></div>',
         unsafe_allow_html=True,
     )
 
-    st.markdown(f"### 📡 {'מדדי מאקרו גלובליים (Live Macro Deck)' if is_he else 'Global Macro Command Deck'}")
+    st.markdown(f"### 📡 {'מדדי מאקרו גלובליים (Live Macro Deck)' if is_he else 'Global Macro Command Deck'} &nbsp;<span style='font-size:12px;color:#94a3b8;font-weight:500;'>As of {_mp_ts}</span>", unsafe_allow_html=True)
 
     # Render 3 rows x 3 columns of macro cards
     for row_start in range(0, len(MACRO_ASSETS), 3):
@@ -304,8 +318,13 @@ def render_market_pulse_page(
         st.info("Add stocks to your Watchlist to activate automatic RSI, Valuation & Earnings alerts!" if not is_he else "הוסף מניות ל-Watchlist כדי להפעיל התראות חכמות (RSI, שווי הוגן ודוחות קרובים)!")
         return
 
+    _wl_source_lbl = (
+        "רשימת ברירת מחדל (Default Watchlist — ניתן לערוך בעמוד Watchlist)"
+        if is_he
+        else "Default Watchlist (customize anytime in the Watchlist page)"
+    )
     st.caption(
-        f"{'סורק' if is_he else 'Monitoring'} {len(wl_tickers)} {'מניות מה-Watchlist הפעילה' if is_he else 'tickers from your active Watchlist'}: {', '.join(wl_tickers[:15])}{'...' if len(wl_tickers) > 15 else ''}"
+        f"🔔 {'סורק' if is_he else 'Monitoring'} {len(wl_tickers)} {'מניות מתוך' if is_he else 'tickers from'} **{_wl_source_lbl}**: {', '.join(wl_tickers[:15])}{'...' if len(wl_tickers) > 15 else ''}"
     )
 
     # Fast technical scan (runs automatically using crumb-free chart API)
@@ -374,7 +393,7 @@ def render_market_pulse_page(
                     mods = {k: v for k, v in vals_w.items() if k != "_meta" and isinstance(v, dict) and "intrinsic_value" in v}
                     if mods:
                         avg_iv = sum(float(v["intrinsic_value"]) for v in mods.values()) / len(mods)
-                        mos = ((avg_iv - cp) / cp) * 100.0
+                        mos = ((avg_iv - cp) / avg_iv) * 100.0 if avg_iv > 0 else 0.0
                         if mos >= 15.0:
                             deep_alerts.append({
                                 "severity": "buy",
