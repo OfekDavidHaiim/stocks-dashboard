@@ -664,9 +664,12 @@ def _get_yahoo_crumb_session():
     for cookie_url in ("https://fc.yahoo.com", "https://finance.yahoo.com/quote/MSFT"):
         try:
             s.get(cookie_url, timeout=4.0)
-            r_cr = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=4.0)
-            if r_cr.status_code == 200 and r_cr.text and len(r_cr.text.strip()) < 64 and "<" not in r_cr.text:
-                crumb = r_cr.text.strip()
+            for cr_host in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
+                r_cr = s.get(f"https://{cr_host}/v1/test/getcrumb", timeout=3.5)
+                if r_cr.status_code == 200 and r_cr.text and len(r_cr.text.strip()) < 64 and "<" not in r_cr.text:
+                    crumb = r_cr.text.strip()
+                    break
+            if crumb:
                 break
         except Exception:
             continue
@@ -931,9 +934,14 @@ def create_earnings_surprise_chart(
 
     df["Post-Earnings Move (%)"] = post_moves
     df["Beat"] = df["Reported EPS"] >= df["EPS Estimate"]
+    df["Report Date"] = pd.to_datetime(df["Date"]).dt.strftime("%Y-%m-%d")
+    df["Quarter Label"] = [
+        f"Cal. {q}<br>(rep. {rd})" for q, rd in zip(df["Quarter"].tolist(), df["Report Date"].tolist())
+    ]
 
     is_he = (lang == "he")
-    x_labels = df["Quarter"].tolist()
+    x_labels = df["Quarter Label"].tolist()
+    is_single_q = (len(df) == 1)
 
     fig = make_subplots(
         rows=2, cols=1,
@@ -999,11 +1007,18 @@ def create_earnings_surprise_chart(
 
     fig.add_hline(y=0, line_color="rgba(255,255,255,0.22)", line_width=1, row=2, col=1)
 
-    title_txt = (
-        f"🎯 מעקב דוחות רבעוניים, הפתעות EPS ותגובת מניה — {ticker_symbol}"
-        if is_he
-        else f"🎯 Earnings Surprise & Post-Earnings Reaction Tracker — {ticker_symbol}"
-    )
+    if is_single_q:
+        title_txt = (
+            f"🎯 רבעון מדווח אחרון בלבד (Latest Quarter Only) — {ticker_symbol}"
+            if is_he
+            else f"🎯 Latest Reported Quarter Only (Earnings Surprise Snapshot) — {ticker_symbol}"
+        )
+    else:
+        title_txt = (
+            f"🎯 מעקב דוחות רבעוניים ({len(df)} רבעונים קלנדריים), הפתעות EPS ותגובת מניה — {ticker_symbol}"
+            if is_he
+            else f"🎯 Earnings Surprise History ({len(df)} Calendar Quarters) & 1D Reaction — {ticker_symbol}"
+        )
 
     fig.update_layout(
         title=dict(text=f"<b>{title_txt}</b>", font=dict(size=16, color="#ffffff", family="Outfit, Rubik, sans-serif"), x=0.0),

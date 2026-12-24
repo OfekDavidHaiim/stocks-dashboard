@@ -8420,6 +8420,24 @@ with _app_page_slot.container():
                                 df_surp, history, ticker_input, currency_sym=cs(), lang=st.session_state.language
                             )
                             if fig_surp and surp_sum:
+                                _n_q_surp = int(surp_sum.get("total", len(df_surp_enr)))
+                                if _n_q_surp == 1 and df_surp_enr is not None and not df_surp_enr.empty:
+                                    _q0 = df_surp_enr.iloc[0]
+                                    _q0_lbl = _q0.get("Quarter", "")
+                                    _q0_rep = _q0.get("Report Date", "")
+                                    st.info(
+                                        f"ℹ️ **רבעון מדווח אחרון בלבד (Latest Quarter Only — Cal. {_q0_lbl}, דווח ב-{_q0_rep}):** "
+                                        f"פיד האנליסטים בענן חושף כרגע את הרבעון המדווח האחרון בלבד (ללא היסטוריית 8 רבעונים)."
+                                        if _is_he_t1
+                                        else f"ℹ️ **Latest Quarter Only (Cal. {_q0_lbl}, reported {_q0_rep}):** "
+                                             f"Live cloud consensus feed currently returns only the latest completed quarter for {ticker_input} (multi-quarter consensus history is unavailable from cloud feed). Period basis: Calendar Quarter."
+                                    )
+                                else:
+                                    st.caption(
+                                        f"📅 Period basis: **Calendar Quarter** with official report dates ({_n_q_surp} completed past quarters)."
+                                        if not _is_he_t1
+                                        else f"📅 בסיס תקופה: **רבעון קלנדרי** עם תאריכי דיווח רשמיים ({_n_q_surp} רבעוני עבר שהסתיימו)."
+                                    )
                                 es1, es2, es3, es4 = st.columns(4)
                                 es1.metric("אחוז עקיפת תחזיות (Beat Rate)" if _is_he_t1 else "Beat Rate", f"{surp_sum['beat_rate']:.0f}%", f"{surp_sum['beats']}/{surp_sum['total']} Qtrs")
                                 es2.metric("הפתעת EPS ממוצעת" if _is_he_t1 else "Avg EPS Surprise", f"{surp_sum['avg_surprise']:+.1f}%")
