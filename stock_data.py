@@ -2190,11 +2190,12 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
             _man_n = proj_rows[0][lbl("Profit ($B)", "רווח (מ$)")]
             _dr = abs(_man_r - round(_eng_r, 2))
             _dn = abs(_man_n - round(_eng_n, 2))
+            _safe_cur = sym_cur.replace("$", "\\$")
             if _dr <= 0.02 and _dn <= 0.02:
                 st.success(
                     f"✅ {'התאמה מלאה למנוע התחזית' if is_he else 'Exact Parity with Projections Engine'} "
-                    f"(FY{_first_yr}: Revenue {sym_cur}{_man_r:.2f}B, Profit {sym_cur}{_man_n:.2f}B — "
-                    f"{'פער' if is_he else 'diff'}: {sym_cur}0.00B)."
+                    f"(FY{_first_yr}: Revenue {_safe_cur}{_man_r:.2f}B, Profit {_safe_cur}{_man_n:.2f}B — "
+                    f"{'פער' if is_he else 'diff'}: {_safe_cur}0.00B)."
                 )
             else:
                 _diff_reason = (
@@ -2204,8 +2205,8 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
                 )
                 st.info(
                     f"ℹ️ {lbl('Reconciliation vs Projections Engine', 'התאמה מול מנוע התחזית')} (FY{_first_yr}): "
-                    f"Manual Profit **{sym_cur}{_man_n:.2f}B** vs Engine **{sym_cur}{_eng_n:.2f}B** "
-                    f"({sym_cur}{_man_n - _eng_n:+.2f}B) — {lbl('Cause', 'סיבה')}: {_diff_reason}."
+                    f"Manual Profit **{_safe_cur}{_man_n:.2f}B** vs Engine **{_safe_cur}{_eng_n:.2f}B** "
+                    f"({_safe_cur}{_man_n - _eng_n:+.2f}B) — {lbl('Cause', 'סיבה')}: {_diff_reason}."
                 )
     st.dataframe(df_proj, use_container_width=True, hide_index=True)
 
@@ -11246,6 +11247,47 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
             st.plotly_chart(fig_wl, use_container_width=True)
             st.markdown("---")
 
+        # Load Screener Fundamental Quality Scores (0-100 + rank) for Watchlist badges (0ms local lookup, Layer A Item 5)
+        _wl_score_map = {}
+        _wl_snap_ts = ""
+        _wl_snap_total = 0
+        try:
+            _wl_sc_cache = load_screener_cache()
+            if _wl_sc_cache and isinstance(_wl_sc_cache.get("all_stocks"), list):
+                _wl_all_s = _wl_sc_cache["all_stocks"]
+                _wl_snap_total = len(_wl_all_s)
+                _wl_snap_ts = str(_wl_sc_cache.get("timestamp") or "")
+                for _r_idx, _s_row in enumerate(_wl_all_s, start=1):
+                    _stkr = str(_s_row.get("ticker", "")).strip().upper()
+                    _sc_v = _s_row.get("composite_score")
+                    if _stkr and _sc_v is not None and not pd.isna(_sc_v) and float(_sc_v) > 0:
+                        _entry = {"score": float(_sc_v), "rank": _r_idx, "total": _wl_snap_total}
+                        _wl_score_map[_stkr] = _entry
+                        _wl_score_map[_stkr.replace("-", ".")] = _entry
+                        _wl_score_map[_stkr.replace(".", "-")] = _entry
+        except Exception:
+            pass
+
+        if all_tickers:
+            if _wl_score_map:
+                _sc_note_en = (
+                    f"🏆 **Quality Scores (0–100)** sourced from the S&P 500 & NASDAQ 15-Metric Snapshot "
+                    f"(as of **{_wl_snap_ts or 'latest'}** · {_wl_snap_total} ranked stocks). "
+                    f"Tickers outside that index show `Score: N/A` — click **Analyze** for live Moat & Forensic scoring."
+                )
+                _sc_note_he = (
+                    f"🏆 **ציוני איכות (0–100)** מתוך תמונת הסקרינר (15 מדדים ל-S&P 500 ו-NASDAQ, "
+                    f"נכון ל-**{_wl_snap_ts or 'עדכני'}** · {_wl_snap_total} מניות). "
+                    f"מניות מחוץ למדד מציגות `Score: N/A` — לחץ **Analyze** לציון Moat ו-Forensic חי."
+                )
+                st.caption(_sc_note_he if st.session_state.language == "he" else _sc_note_en)
+            else:
+                st.info(
+                    "ℹ️ ציוני האיכות ל-Watchlist אינם זמינים כרגע (לא נמצאה תמונת סקרינר שמורה). לחץ Analyze בכל מניה לחישוב ציון חי."
+                    if st.session_state.language == "he"
+                    else "ℹ️ Watchlist quality scores are currently unavailable (no screener snapshot loaded). Click Analyze on any ticker for live Moat & Forensic scoring."
+                )
+
         # Render sections and tickers
         if st.session_state.watchlist:
             for idx, section in enumerate(st.session_state.watchlist):
@@ -11265,6 +11307,24 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                         price = cache["Price"]
                         change = cache["Change (%)"]
                         symbol = cache.get("Symbol", "$")
+                        _sc_info = _wl_score_map.get(str(ticker).strip().upper()) or _wl_score_map.get(str(ticker).strip().upper().replace(".", "-"))
+                        if _sc_info:
+                            _sv = _sc_info["score"]
+                            _rk = _sc_info["rank"]
+                            _sc_col = "#089981" if _sv >= 70.0 else ("#f0b90b" if _sv >= 45.0 else "#f23645")
+                            _score_badge_html = (
+                                f'<span title="Moatlyx 15-Metric Quality Score (as of {_wl_snap_ts})" '
+                                f'style="background:{_sc_col}22;color:{_sc_col};border:1px solid {_sc_col}55;'
+                                f'padding:3px 9px;border-radius:5px;font-size:11.5px;font-weight:700;white-space:nowrap;">'
+                                f'🏆 {_sv:.1f}/100 (#{_rk})</span>'
+                            )
+                        else:
+                            _score_badge_html = (
+                                '<span title="Outside S&P 500 & NASDAQ screener snapshot — click Analyze for live Moat & Forensic score" '
+                                'style="background:rgba(148,163,184,0.12);color:#94a3b8;border:1px solid rgba(148,163,184,0.28);'
+                                'padding:3px 9px;border-radius:5px;font-size:11px;font-weight:600;white-space:nowrap;">'
+                                'Score: N/A</span>'
+                            )
 
                         if price is not None:
                             company_name = get_company_name(ticker)
@@ -11277,42 +11337,22 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
 
                             col_card, col_btn, col_remove = st.columns([6, 2, 1])
 
-                            card_html = f"""
-                        <div style="
-                            background-color: #1c2030;
-                            border: 1px solid #2a2e39;
-                            border-radius: 8px;
-                            padding: 10px 15px;
-                            display: flex;
-                            flex-direction: {flex_dir};
-                            justify-content: space-between;
-                            align-items: center;
-                            font-family: 'Outfit', 'Rubik', sans-serif;
-                            height: 50px;
-                        ">
-                            <div style="display: flex; flex-direction: column; text-align: {align_text};">
-                                <span style="font-size: 15px; font-weight: bold; color: #ffffff;">{ticker}</span>
-                                <span style="font-size: 10px; color: #848e9c; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px;">{company_name}</span>
-                            </div>
-                            <div style="display: flex; flex-direction: {flex_dir}; align-items: center; gap: 15px; text-align: {align_price};">
-                                <span style="font-size: 14px; font-weight: bold; color: #ffffff;">{symbol}{price:.2f}</span>
-                                <span style="
-                                    background-color: {change_color}20;
-                                    color: {change_color};
-                                    border: 1px solid {change_color}40;
-                                    padding: 3px 8px;
-                                    border-radius: 5px;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    min-width: 60px;
-                                    text-align: center;
-                                    display: inline-block;
-                                ">
-                                    {change_sign}{change:.2f}%
-                                </span>
-                            </div>
-                        </div>
-                        """
+                            card_html = (
+                                f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;'
+                                f'padding:10px 15px;display:flex;flex-direction:{flex_dir};justify-content:space-between;'
+                                f'align-items:center;flex-wrap:wrap;gap:8px;font-family:Outfit,Rubik,sans-serif;min-height:52px;">'
+                                f'<div style="display:flex;flex-direction:column;text-align:{align_text};">'
+                                f'<span style="font-size:15px;font-weight:bold;color:#ffffff;">{ticker}</span>'
+                                f'<span style="font-size:10px;color:#848e9c;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;">{company_name}</span>'
+                                f'</div>'
+                                f'<div style="display:flex;flex-direction:{flex_dir};align-items:center;gap:10px;flex-wrap:wrap;text-align:{align_price};">'
+                                f'{_score_badge_html}'
+                                f'<span style="font-size:14px;font-weight:bold;color:#ffffff;">{symbol}{price:.2f}</span>'
+                                f'<span style="background-color:{change_color}20;color:{change_color};border:1px solid {change_color}40;'
+                                f'padding:3px 8px;border-radius:5px;font-size:12px;font-weight:600;min-width:60px;text-align:center;display:inline-block;">'
+                                f'{change_sign}{change:.2f}%</span>'
+                                f'</div></div>'
+                            )
                             col_card.markdown(card_html, unsafe_allow_html=True)
 
                             col_btn.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
@@ -11335,9 +11375,10 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                             col_card, col_btn, col_remove = st.columns([6, 2, 1])
                             col_card.markdown(
                                 f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;padding:10px 15px;'
-                                f'display:flex;justify-content:space-between;align-items:center;height:50px;">'
+                                f'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;min-height:52px;">'
                                 f'<span style="font-size:15px;font-weight:700;color:#ffffff;">{ticker}</span>'
-                                f'<span style="color:#fbbf24;font-size:12px;font-weight:600;" title="Live quote unavailable from Yahoo feed">N/A — Live quote unavailable</span>'
+                                f'<div style="display:flex;align-items:center;gap:10px;">{_score_badge_html}'
+                                f'<span style="color:#fbbf24;font-size:12px;font-weight:600;" title="Live quote unavailable from Yahoo feed">N/A — Live quote unavailable</span></div>'
                                 f'</div>',
                                 unsafe_allow_html=True,
                             )
