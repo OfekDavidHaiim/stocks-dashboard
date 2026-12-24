@@ -244,7 +244,7 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
     # V2 TAB 1: INTERACTIVE FINVIZ-STYLE TREEMAP HEATMAP
     # =========================================================================
     if _v2_active == "heatmap":
-        hm_c1, hm_c2 = st.columns([2, 1.5])
+        hm_c1, hm_c2 = st.columns([2, 1.5], vertical_alignment="bottom")
         color_options = {
             "composite_score": ("ציון איכות כולל (0–100)" if is_he else "Composite Quality Score (0–100)"),
             "margin_of_safety": (METRICS["margin_of_safety"]["label_he"] if is_he else METRICS["margin_of_safety"]["label"]),
@@ -409,12 +409,12 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
         ).strip().upper()
 
         all_secs = sorted(set(s.get("sector", "Other") for s in all_stocks if s.get("sector")))
-        f_col1, f_col2, f_col3 = st.columns(3)
+        f_col1, f_col2, f_col3 = st.columns(3, vertical_alignment="bottom")
         sel_secs = f_col1.multiselect("סקטורים:" if is_he else "Sectors:", options=all_secs, default=[], key=f"f_sec_{preset}")
         min_score = f_col2.slider("מינימום ציון איכות (0–100)" if is_he else "Min Quality Score", 0, 95, int(preset_defaults["score"]), key=f"f_sc_{preset}")
         min_mos = f_col3.slider("מינימום מרווח ביטחון / אפסייד (%)" if is_he else "Min Margin of Safety (%)", -300, 80, int(preset_defaults["mos"]), step=5, key=f"f_mos_{preset}")
 
-        f_col4, f_col5, f_col6 = st.columns(3)
+        f_col4, f_col5, f_col6 = st.columns(3, vertical_alignment="bottom")
         min_rev_g = f_col4.slider("מינימום צמיחת הכנסות (%)" if is_he else "Min Revenue Growth (%)", -50, 50, int(preset_defaults["rev_g"]), step=5, key=f"f_rg_{preset}")
         min_fcf_m = f_col5.slider("מינימום שולי FCF (%)" if is_he else "Min FCF Margin (%)", -50, 45, int(preset_defaults["fcf_m"]), step=5, key=f"f_fcf_{preset}")
         max_debt = f_col6.slider("מקסימום חוב לנכסים (%)" if is_he else "Max Debt / Assets (%)", 10, 100, int(preset_defaults["debt"]), step=5, key=f"f_dbt_{preset}")

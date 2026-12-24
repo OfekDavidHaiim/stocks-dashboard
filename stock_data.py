@@ -2049,7 +2049,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
     )
     _use_ni_growth_mode = (_profit_mode == _profit_mode_opts[0])
 
-    ci1, ci2 = st.columns(2)
+    ci1, ci2 = st.columns(2, vertical_alignment="top")
     with ci1:
         inp_base_rev = st.number_input(
             lbl("Base Revenue — Anchor ($ Billion)", "הכנסות בסיס — עוגן (מיליארד $)"),
@@ -2081,11 +2081,6 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
                 min_value=-30.0, max_value=80.0, value=round(float(base_margin), 2), step=0.1,
                 key=f"mval_margin_{_k}"
             )
-        inp_forecast_years = st.number_input(
-            lbl("Forecast Years", "מספר שנות תחזית"),
-            min_value=1, max_value=10, value=5, step=1,
-            key=f"mval_years_{_k}"
-        )
 
     with ci2:
         inp_price = st.number_input(
@@ -2098,16 +2093,22 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
             min_value=0.0, value=round(float(mc_b), 2), step=1.0, format="%.2f",
             key=f"mval_mc_{_k}"
         )
-        inp_base_year = st.number_input(
+        inp_shares_b = st.number_input(
+            lbl("Shares Outstanding (Billion)", "מניות במחזור (מיליארד)"),
+            min_value=0.001, value=round(shares_out / 1e9, 3), step=0.01, format="%.3f",
+            key=f"mval_shares_{_k}"
+        )
+        _yr_c1, _yr_c2 = st.columns(2, vertical_alignment="bottom")
+        inp_base_year = _yr_c1.number_input(
             lbl("Starting Year", "שנת בסיס"),
             min_value=2000, max_value=2040,
             value=int(default_anchor_year),
             step=1, key=f"mval_start_year_{_k}"
         )
-        inp_shares_b = st.number_input(
-            lbl("Shares Outstanding (Billion)", "מניות במחזור (מיליארד)"),
-            min_value=0.001, value=round(shares_out / 1e9, 3), step=0.01, format="%.3f",
-            key=f"mval_shares_{_k}"
+        inp_forecast_years = _yr_c2.number_input(
+            lbl("Forecast Years", "מספר שנות תחזית"),
+            min_value=1, max_value=10, value=5, step=1,
+            key=f"mval_years_{_k}"
         )
 
     # ─── P/E Multiples ────────────────────────────────────────────────────────
@@ -7827,35 +7828,36 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                 st.session_state.pop("_rendered_tm_yr_key", None)
             st.session_state._dash_quick_search = None
 
-        _srch_c1, _srch_c2 = st.columns([3.2, 2.8])
-        with _srch_c1:
-            _ac_ph = (
-                "🔎 חיפוש מהיר לפי שם חברה או טיקר (לדוגמה: Apple, Nvidia, TSLA)..."
-                if st.session_state.language == "he"
-                else "🔎 Quick search by company name or ticker (e.g. Apple, Nvidia, TSLA)..."
-            )
-            st.selectbox(
-                "Quick Search",
-                options=_ac_options,
-                index=None,
-                placeholder=_ac_ph,
-                label_visibility="collapsed",
-                key="_dash_quick_search",
-                on_change=_on_quick_search_pick,
-            )
-        with _srch_c2:
-            with st.form("ticker_search_form", clear_on_submit=False):
-                _tf_c1, _tf_c2 = st.columns([3.4, 1.5])
-                _cur_box_t = _pending_quick_t or st.session_state.selected_ticker
-                _typed_ticker = _tf_c1.text_input(
-                    tr("ticker_input_placeholder"),
-                    value=_cur_box_t,
+        with st.container(key="mlx_search_bar"):
+            _srch_c1, _srch_c2 = st.columns([3.2, 2.8], vertical_alignment="center")
+            with _srch_c1:
+                _ac_ph = (
+                    "🔎 חיפוש מהיר לפי שם חברה או טיקר (לדוגמה: Apple, Nvidia, TSLA)..."
+                    if st.session_state.language == "he"
+                    else "🔎 Quick search by company name or ticker (e.g. Apple, Nvidia, TSLA)..."
+                )
+                st.selectbox(
+                    "Quick Search",
+                    options=_ac_options,
+                    index=None,
+                    placeholder=_ac_ph,
                     label_visibility="collapsed",
-                    placeholder=tr("ticker_input_placeholder"),
-                    key=f"_ticker_input_box_{_cur_box_t}",
-                ).upper().strip()
-                _load_lbl = "🔍 טען" if st.session_state.language == "he" else "🔍 Load"
-                _submitted_ticker = _tf_c2.form_submit_button(_load_lbl, use_container_width=True, type="primary")
+                    key="_dash_quick_search",
+                    on_change=_on_quick_search_pick,
+                )
+            with _srch_c2:
+                with st.form("ticker_search_form", clear_on_submit=False, border=False):
+                    _tf_c1, _tf_c2 = st.columns([3.4, 1.5], vertical_alignment="center")
+                    _cur_box_t = _pending_quick_t or st.session_state.selected_ticker
+                    _typed_ticker = _tf_c1.text_input(
+                        tr("ticker_input_placeholder"),
+                        value=_cur_box_t,
+                        label_visibility="collapsed",
+                        placeholder=tr("ticker_input_placeholder"),
+                        key=f"_ticker_input_box_{_cur_box_t}",
+                    ).upper().strip()
+                    _load_lbl = "🔍 טען" if st.session_state.language == "he" else "🔍 Load"
+                    _submitted_ticker = _tf_c2.form_submit_button(_load_lbl, use_container_width=True, type="primary")
 
         # Reserved slots so switching tickers atomically clears old charts (Zero mixed-ticker UI)
         _ticker_err_slot = st.empty()
@@ -8446,18 +8448,19 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                 history_slice = history
 
                             st.markdown("##### " + tr("technical_analysis"))
-                    
+
                             # Compute technical consensus
                             gauge_val, rec, rsi_val, sma_50, sma_200, curr_pr = calculate_technical_consensus(history_slice)
-                    
-                            col_chart, col_gauge = st.columns([7, 3])
-                    
-                            with col_chart:
-                                col_chk1, col_chk2, col_chk3 = st.columns(3)
-                                chk_rsi = col_chk1.checkbox(tr("show_rsi"), value=False, key="chk_rsi")
-                                chk_macd = col_chk2.checkbox(tr("show_macd"), value=False, key="chk_macd")
-                                chk_boll = col_chk3.checkbox(tr("show_bollinger"), value=False, key="chk_boll")
 
+                            # Keep indicator toggles ABOVE the 2-column chart+gauge row so Price Chart & Gauge align at identical Y=0!
+                            col_chk1, col_chk2, col_chk3, _chk_sp = st.columns([1.4, 1.5, 1.8, 3.3], vertical_alignment="center")
+                            chk_rsi = col_chk1.checkbox(tr("show_rsi"), value=False, key="chk_rsi")
+                            chk_macd = col_chk2.checkbox(tr("show_macd"), value=False, key="chk_macd")
+                            chk_boll = col_chk3.checkbox(tr("show_bollinger"), value=False, key="chk_boll")
+
+                            col_chart, col_gauge = st.columns([7, 3], vertical_alignment="top")
+
+                            with col_chart:
                                 fig_price = create_stock_price_chart(history_slice, ticker_input, show_bollinger=chk_boll)
                                 if fig_price:
                                     st.plotly_chart(fig_price, use_container_width=True)
@@ -8500,17 +8503,13 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                         """, unsafe_allow_html=True)
 
                             st.markdown("---")
-                            st.subheader(tr("market_cap_pe_history"))
-                            col_p1, col_p2 = st.columns(2)
-
-                            fig_mcap = create_line_chart(history_slice['Market Cap (T)'], tr("market_cap_history"),
-                                                         tr("trillions_usd"))
-                            if fig_mcap:
-                                col_p1.plotly_chart(fig_mcap, use_container_width=True)
-
-                            if 'Estimated P/E' in history_slice.columns and not history_slice['Estimated P/E'].dropna().empty:
-                                _is_he = st.session_state.language == "he"
-                                _use_median = col_p2.checkbox(
+                            _is_he = st.session_state.language == "he"
+                            _has_pe_t1 = ('Estimated P/E' in history_slice.columns and not history_slice['Estimated P/E'].dropna().empty)
+                            _mcpe_h1, _mcpe_h2 = st.columns([2, 1], vertical_alignment="center")
+                            _mcpe_h1.subheader(tr("market_cap_pe_history"))
+                            _use_median = False
+                            if _has_pe_t1:
+                                _use_median = _mcpe_h2.checkbox(
                                     "חציון (Median) במקום ממוצע" if _is_he else "Use Median instead of Average",
                                     value=False,
                                     key="pe_use_median",
@@ -8518,6 +8517,15 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                           if _is_he else
                                           "Median is more robust than mean when the stock had extreme price moves."),
                                 )
+
+                            col_p1, col_p2 = st.columns(2, vertical_alignment="top")
+
+                            fig_mcap = create_line_chart(history_slice['Market Cap (T)'], tr("market_cap_history"),
+                                                         tr("trillions_usd"))
+                            if fig_mcap:
+                                col_p1.plotly_chart(fig_mcap, use_container_width=True)
+
+                            if _has_pe_t1:
                                 _pe_slice_s = history_slice['Estimated P/E'].dropna()
                                 _pe_slice_pos = _pe_slice_s[(_pe_slice_s > 0) & (_pe_slice_s <= 200)]
                                 _pe_slice_ref_s = _pe_slice_pos if not _pe_slice_pos.empty else _pe_slice_s
@@ -8681,7 +8689,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                             st.subheader(tr("income_statement_metrics"))
 
                             # --- TIMEFRAME SELECTOR + 2-TO-10 YEARS DRAGGABLE SLIDER ---
-                            col_tf1, col_tf2 = st.columns([1, 2])
+                            col_tf1, col_tf2 = st.columns([1, 2], vertical_alignment="center")
                             with col_tf1:
                                 timeframe_choice = st.radio(
                                     tr("select_data_timeframe"),
@@ -11104,7 +11112,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
             st.session_state.page_selector = "Dashboard"
 
         # Multiple watchlist selection and deletion
-        col_sel, col_del = st.columns([3, 2])
+        col_sel, col_del = st.columns([3, 2], vertical_alignment="bottom")
         watchlist_options = list(st.session_state.watchlists.keys())
         try:
             active_idx = watchlist_options.index(st.session_state.active_watchlist)
@@ -11123,8 +11131,6 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
             st.session_state.watchlist = st.session_state.watchlists[selected_wl]
             st.rerun()
 
-        # Align delete button layout offset depending on language to look professional
-        col_del.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
         if col_del.button(tr("delete_watchlist_btn"), key="btn_del_wl", use_container_width=True):
             if len(st.session_state.watchlists) > 1:
                 del st.session_state.watchlists[st.session_state.active_watchlist]
@@ -11333,7 +11339,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
         # Render sections and tickers
         if st.session_state.watchlist:
             for idx, section in enumerate(st.session_state.watchlist):
-                col_sec_title, col_sec_del = st.columns([5, 1])
+                col_sec_title, col_sec_del = st.columns([5, 1], vertical_alignment="center")
                 col_sec_title.markdown(f"#### 📁 {section['title']}")
             
                 # Allow deleting section
@@ -11377,7 +11383,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                             align_price = "left" if st.session_state.language == "he" else "right"
                             flex_dir = "row-reverse" if st.session_state.language == "he" else "row"
 
-                            col_card, col_btn, col_remove = st.columns([6, 2, 1])
+                            col_card, col_btn, col_remove = st.columns([6, 2, 1], vertical_alignment="center")
 
                             card_html = (
                                 f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;'
@@ -11397,7 +11403,6 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                             )
                             col_card.markdown(card_html, unsafe_allow_html=True)
 
-                            col_btn.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
                             col_btn.button(
                                 tr("analyze_ticker").format(ticker=ticker),
                                 key=f"btn_{ticker}_{section['title']}_{idx}",
@@ -11406,15 +11411,14 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                 use_container_width=True
                             )
 
-                            col_remove.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
                             if col_remove.button("🗑️", key=f"remove_{ticker}_{section['title']}_{idx}", help=tr("remove_from_watchlist"), use_container_width=True):
                                 section["tickers"].remove(ticker)
                                 save_watchlists(st.session_state.watchlists)
                                 st.rerun()
 
-                            st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+                            st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
                         else:
-                            col_card, col_btn, col_remove = st.columns([6, 2, 1])
+                            col_card, col_btn, col_remove = st.columns([6, 2, 1], vertical_alignment="center")
                             col_card.markdown(
                                 f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;padding:10px 15px;'
                                 f'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;min-height:52px;">'
@@ -11424,7 +11428,6 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                 f'</div>',
                                 unsafe_allow_html=True,
                             )
-                            col_btn.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
                             col_btn.button(
                                 tr("analyze_ticker").format(ticker=ticker),
                                 key=f"btn_na_{ticker}_{section['title']}_{idx}",
@@ -11432,7 +11435,6 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                 args=(ticker,),
                                 use_container_width=True,
                             )
-                            col_remove.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
                             if col_remove.button("🗑️", key=f"remove_na_{ticker}_{section['title']}_{idx}", help=tr("remove_from_watchlist"), use_container_width=True):
                                 section["tickers"].remove(ticker)
                                 save_watchlists(st.session_state.watchlists)
@@ -11522,7 +11524,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
             st.session_state.portfolio_toast = None
 
         # Portfolio Selection & Creation UI
-        col_sel, col_del = st.columns([3, 2])
+        col_sel, col_del = st.columns([3, 2], vertical_alignment="bottom")
         selected_port = col_sel.selectbox(
             tr("portfolio_select"),
             portfolio_options,
@@ -11533,7 +11535,6 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
             st.session_state.active_portfolio = selected_port
             st.rerun()
         
-        col_del.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
         if col_del.button("🗑️ " + tr("portfolio_delete_btn"), key="btn_del_port", use_container_width=True):
             if len(portfolio_options) > 1:
                 del st.session_state.portfolio_dict[st.session_state.active_portfolio]
@@ -11570,7 +11571,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                         st.warning(tr("portfolio_exists"))
 
         # Header controls: Rate and Display Currency
-        col_rate, col_curr = st.columns([1, 1])
+        col_rate, col_curr = st.columns([1, 1], vertical_alignment="bottom")
     
         with col_rate:
             usd_rate_val = st.number_input(
@@ -12123,7 +12124,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
             max_age_hours=24.0,
             label="Fundamentals",
         )
-        hdr_left, hdr_right = st.columns([4, 1])
+        hdr_left, hdr_right = st.columns([4, 1], vertical_alignment="center")
         with hdr_left:
             if cache:
                 _all_sc = cache.get("all_stocks") or []

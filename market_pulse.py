@@ -479,7 +479,7 @@ def render_market_pulse_page(
                 for b in al["badges"]
             )
             joined_msg = " &nbsp;•&nbsp; ".join(al["msgs"])
-            c_msg, c_btn = st.columns([6, 1.2])
+            c_msg, c_btn = st.columns([6, 1.2], vertical_alignment="center")
             c_msg.markdown(
                 f'<div style="background:{bg};border:1px solid {bc}60;border-left:4px solid {bc};'
                 f'border-radius:8px;padding:10px 14px;margin-bottom:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
