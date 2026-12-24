@@ -59,6 +59,11 @@ from metrics_registry import (
     describe_extreme_mos,
     format_dcf_cap_notice,
 )
+from freshness import (
+    DatasetFreshness,
+    parse_as_of,
+    fetch_live_spot_prices_batch,
+)
 from transitions import (
     view_key,
     inject_transition_css,
@@ -11530,17 +11535,33 @@ with _app_page_slot.container():
             if "income_score" not in first_row or "cost_to_revenue_pct" not in first_row:
                 cache = None
 
-        # ── Header row: last scan info + re-scan button ────────────────────────────
+        # ── Header row: freshness contract, single consistent count + re-scan button ──
+        _scr_fresh = DatasetFreshness(
+            as_of=parse_as_of(cache.get("timestamp") if cache else None),
+            source="Screener Snapshot",
+            max_age_hours=24.0,
+            label="Fundamentals",
+        )
         hdr_left, hdr_right = st.columns([4, 1])
         with hdr_left:
             if cache:
-                ts  = cache.get("timestamp", "?")
-                cnt = cache.get("universe_size", "?")
+                _all_sc = cache.get("all_stocks") or []
+                _total_sc = len(_all_sc) or int(cache.get("universe_size") or 0)
+                _ranked_sc = sum(1 for s in _all_sc if (s.get("composite_score") or 0) > 0.01) if _all_sc else _total_sc
+                _excl_sc = max(0, _total_sc - _ranked_sc)
+                _cnt_txt = (
+                    f'<strong style="color:#2962ff;">{_ranked_sc}</strong> מניות מדורגות '
+                    f'<span style="color:#64748b;">(מתוך {_total_sc} סרוקות · {_excl_sc} הוחרגו עקב חוסר נתונים)</span>'
+                    if st.session_state.language == "he"
+                    else f'<strong style="color:#2962ff;">{_ranked_sc}</strong> ranked stocks '
+                         f'<span style="color:#64748b;">({_total_sc} scanned · {_excl_sc} excluded for insufficient data)</span>'
+                )
                 st.markdown(
-                    f'<span style="color:#848e9c;font-size:13px;">📅 {tr("screener_last_scan")}: '
-                    f'<strong style="color:#d1d4dc;">{ts}</strong> &nbsp;|&nbsp; '
-                    f'<strong style="color:#2962ff;">{cnt}</strong> {tr("screener_universe_size")}</span>',
-                    unsafe_allow_html=True
+                    f'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:#848e9c;">'
+                    f'{_scr_fresh.format_badge_html(st.session_state.language)}'
+                    f'<span>{_cnt_txt}</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
                 )
         with hdr_right:
             btn_label = tr("screener_rescan_btn") if cache else tr("screener_scan_btn")
@@ -11588,7 +11609,7 @@ with _app_page_slot.container():
                 is_good = val >= good_above
             color = "#10b981" if is_good else "#ef4444"
             sign  = "+" if (show_plus and val > 0) else ""
-            return f'<span style="color:{color};font-weight:600;">{sign}{val:.1f}{suffix}</span>'
+            return f'<span style="color:{color};font-weight:600;white-space:nowrap;">{sign}{val:.1f}{suffix}</span>'
 
         def _fmt_b(val, curr_code="USD"):
             if val is None or pd.isna(val):
@@ -11617,38 +11638,44 @@ with _app_page_slot.container():
                 bg, fg = "#1a2744", "#60a5fa"
             else:
                 bg, fg = "#2b1111", "#ef4444"
-            fs = "12px" if small else "15px"
-            pad = "2px 7px" if small else "3px 10px"
+            fs = "12px" if small else "14px"
+            pad = "2px 7px" if small else "3px 9px"
             return (f'<span style="background:{bg};color:{fg};font-weight:800;font-size:{fs};'
-                    f'padding:{pad};border-radius:6px;">{score:.1f}</span>')
+                    f'padding:{pad};border-radius:6px;white-space:nowrap;display:inline-block;">{score:.1f}</span>')
 
         medals = ["🥇", "🥈", "🥉"]
-        _col_widths = [0.45, 0.7, 1.55, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.8]
+        _col_widths = [0.48, 0.72, 1.50, 0.80, 0.76, 0.76, 0.74, 0.74, 0.74, 0.74, 0.74, 0.76, 0.74, 0.82]
+        _is_he_scr = (st.session_state.language == "he")
         _hdr_labels = [
-            tr("screener_rank"), "Ticker", "Company",
-            tr("screener_score"),
-            tr("screener_rev_growth"),
-            tr("screener_ni_growth"),
-            tr("screener_gross_margin"),
-            tr("screener_net_margin"),
-            tr("screener_cost_ratio"),
-            tr("screener_shares_chg"),
-            tr("screener_fcf_margin"),
-            tr("screener_cash_debt"),
-            tr("screener_leverage"),
-            ""
+            tr("screener_rank"),
+            "Ticker",
+            "Company",
+            "ציון (FY)" if _is_he_scr else "Score (FY)",
+            "הכנסות (YoY)" if _is_he_scr else "Rev Gr. (YoY)",
+            "רווח (YoY*)" if _is_he_scr else "NI Gr. (YoY*)",
+            "גולמי (FY)" if _is_he_scr else "Gross M. (FY)",
+            "נקי (FY)" if _is_he_scr else "Net M. (FY)",
+            "עלות/הכ׳ (FY)" if _is_he_scr else "Cost/Rev (FY)",
+            "מניות (YoY)" if _is_he_scr else "Shares (YoY)",
+            "FCF (FY)" if _is_he_scr else "FCF M. (FY)",
+            "מזומן/חוב (≤10x)" if _is_he_scr else "Cash/Debt (cap 10x)",
+            "חוב/נכס (FY)" if _is_he_scr else "Debt/Ast (FY)",
+            "",
         ]
 
         def _render_stock_table(stock_list, max_rows=20, key_prefix="overall"):
-            """Render spotlight cards + leaderboard table + 15-metric detailed breakdown."""
+            """Render spotlight cards (with live spot prices or explicit stale tag) + leaderboard table + 15-metric breakdown."""
+            import html as _html_scr
             # Exclude insufficient-data stocks (composite_score <= 0.01) from ranked spotlight & leaderboards
             valid_ranked = [s for s in stock_list if (s.get("composite_score") or 0) > 0.01]
-            insufficient = [s for s in stock_list if (s.get("composite_score") or 0) <= 0.01]
             display_list = valid_ranked if valid_ranked else stock_list
 
-            # ── SPOTLIGHT CARDS ────────────────────────────────────────────────────
+            # ── SPOTLIGHT CARDS (Live spot price batch refresh so cards match Ticker Tape!) ──
             n_spots = min(5, len(display_list))
             if n_spots:
+                _top5_tkrs = tuple(str(s.get("ticker", "")).upper() for s in display_list[:5] if s.get("ticker"))
+                _live_spot_map, _live_spot_ts = fetch_live_spot_prices_batch(_top5_tkrs)
+                _live_hhmm = _live_spot_ts[11:16] if len(_live_spot_ts) >= 16 else _live_spot_ts
                 spot_cols = st.columns(n_spots)
                 for i, stock in enumerate(display_list[:5]):
                     medal   = medals[i] if i < 3 else f"#{i+1}"
@@ -11656,17 +11683,35 @@ with _app_page_slot.container():
                     inc_sc  = stock.get("income_score", score)
                     cf_sc   = stock.get("cashflow_score", score)
                     bs_sc   = stock.get("balance_sheet_score", score)
-                    ticker  = stock.get("ticker", "")
-                    name    = stock.get("name", ticker)
-                    sector  = stock.get("sector", "N/A")
-                    price   = stock.get("current_price")
+                    ticker  = str(stock.get("ticker", "")).upper()
+                    name    = _html_scr.escape(str(stock.get("name", ticker))[:22])
+                    sector  = _html_scr.escape(str(stock.get("sector", "N/A")))
+
+                    # Prefer live spot price (matching Ticker Tape); otherwise explicitly tag stale snapshot date
+                    _live_hit = _live_spot_map.get(ticker)
+                    if _live_hit and _live_hit[0] > 0:
+                        price = _live_hit[0]
+                        _live_chg = _live_hit[1]
+                        _chg_snip = (
+                            f' <span style="color:{"#10b981" if _live_chg >= 0 else "#ef4444"};font-weight:700;">({_live_chg:+.1f}%)</span>'
+                            if _live_chg is not None else ""
+                        )
+                        _price_fresh_tag = f'<span style="color:#34d399;font-size:9px;">🟢 Live · {_live_hhmm} UTC</span>'
+                    else:
+                        price = stock.get("current_price")
+                        _chg_snip = ""
+                        if _scr_fresh.is_stale():
+                            _price_fresh_tag = f'<span style="color:#fbbf24;font-size:9px;font-weight:700;">⏰ Stale · {_scr_fresh.short_date()}</span>'
+                        else:
+                            _price_fresh_tag = f'<span style="color:#94a3b8;font-size:9px;">As of {_scr_fresh.short_date()}</span>'
+
                     mcap    = stock.get("market_cap")
                     price_str = fmt_price(price, stock.get("currency", "USD"))
                     mcap_str  = fmt_money(mcap, "USD") if (mcap and mcap > 0) else "N/A"
                     if price_str != "N/A" and mcap_str != "N/A":
-                        meta_line = f"{price_str} &nbsp;|&nbsp; {mcap_str}"
+                        meta_line = f"{price_str}{_chg_snip} &nbsp;|&nbsp; {mcap_str}"
                     elif price_str != "N/A":
-                        meta_line = price_str
+                        meta_line = f"{price_str}{_chg_snip}"
                     elif mcap_str != "N/A":
                         meta_line = f"Mkt Cap: {mcap_str}"
                     else:
@@ -11680,18 +11725,19 @@ with _app_page_slot.container():
                     bs_txt  = f"{float(bs_sc):.0f}"  if (bs_sc  is not None and not pd.isna(bs_sc)  and float(bs_sc)  > 0) else "N/A"
                     spot_cols[i].markdown(
                         f'<div style="background:#1c2030;border:1px solid {border_c};border-top:3px solid {border_c};'
-                        f'border-radius:10px;padding:14px 12px;text-align:center;min-height:210px;">'
+                        f'border-radius:10px;padding:14px 12px;text-align:center;min-height:224px;">'
                         f'<div style="font-size:22px;margin-bottom:2px;">{medal}</div>'
                         f'<div style="color:#fff;font-weight:800;font-size:18px;font-family:Outfit,Rubik,sans-serif;">{ticker}</div>'
-                        f'<div style="color:#848e9c;font-size:10px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name[:22]}</div>'
+                        f'<div style="color:#848e9c;font-size:10px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name}</div>'
                         f'<div style="color:{score_c};font-weight:800;font-size:26px;line-height:1;">{score_txt}</div>'
-                        f'<div style="color:#848e9c;font-size:9px;margin-bottom:6px;">TOTAL SCORE</div>'
+                        f'<div style="color:#848e9c;font-size:9px;margin-bottom:6px;">TOTAL SCORE (FY)</div>'
                         f'<div style="display:flex;justify-content:center;gap:4px;margin-bottom:8px;font-size:9px;">'
                         f'<span style="background:#131722;color:#60a5fa;padding:2px 5px;border-radius:4px;" title="Income Statement Score">Inc: {inc_txt}</span>'
                         f'<span style="background:#131722;color:#10b981;padding:2px 5px;border-radius:4px;" title="Cash Flow Score">CF: {cf_txt}</span>'
                         f'<span style="background:#131722;color:#f59e0b;padding:2px 5px;border-radius:4px;" title="Balance Sheet Score">BS: {bs_txt}</span>'
                         f'</div>'
-                        f'<div style="color:#d1d4dc;font-size:11px;">{meta_line}</div>'
+                        f'<div style="color:#d1d4dc;font-size:11px;white-space:nowrap;">{meta_line}</div>'
+                        f'<div style="margin-top:3px;">{_price_fresh_tag}</div>'
                         f'<div style="color:#848e9c;font-size:9px;margin-top:3px;">{sector}</div>'
                         f'</div>',
                         unsafe_allow_html=True
@@ -11706,15 +11752,15 @@ with _app_page_slot.container():
             st.markdown('<hr style="border-color:#2a2e39;margin:4px 0 6px 0;">', unsafe_allow_html=True)
 
             for rank_idx, stock in enumerate(display_list[:max_rows], start=1):
-                ticker  = stock.get("ticker", "")
-                name    = stock.get("name", ticker)
+                ticker  = str(stock.get("ticker", "")).upper()
+                name    = _html_scr.escape(str(stock.get("name", ticker))[:24])
                 score   = stock.get("composite_score", 0)
-                medal   = medals[rank_idx - 1] if rank_idx <= 3 else f"**#{rank_idx}**"
+                medal   = medals[rank_idx - 1] if rank_idx <= 3 else f"<strong>#{rank_idx}</strong>"
                 row_bg  = "#1c2030" if rank_idx % 2 == 0 else "#161b2d"
                 cols    = st.columns(_col_widths)
-                cols[0].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:13px;">{medal}</div>', unsafe_allow_html=True)
-                cols[1].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;font-weight:700;color:#fff;font-size:13px;">{ticker}</div>', unsafe_allow_html=True)
-                cols[2].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;color:#848e9c;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name[:24]}</div>', unsafe_allow_html=True)
+                cols[0].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:13px;white-space:nowrap;">{medal}</div>', unsafe_allow_html=True)
+                cols[1].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;font-weight:700;color:#fff;font-size:13px;white-space:nowrap;">{ticker}</div>', unsafe_allow_html=True)
+                cols[2].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;color:#848e9c;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name}</div>', unsafe_allow_html=True)
                 cols[3].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;">{_score_badge(score)}</div>', unsafe_allow_html=True)
                 cols[4].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("revenue_growth"), good_above=5)}</div>', unsafe_allow_html=True)
                 cols[5].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("earnings_growth"), good_above=5)}</div>', unsafe_allow_html=True)
@@ -11731,6 +11777,13 @@ with _app_page_slot.container():
                         st.session_state.page_selector   = "Dashboard"
                         st.rerun()
                 st.markdown('<div style="border-bottom:1px solid #2a2e3930;"></div>', unsafe_allow_html=True)
+
+            # Transparent cap & period methodology footnote (Stage 3 P0-5)
+            st.caption(
+                "📌 הערת מתודולוגיה ותקרות: מדדי איכות ורווחיות מבוססים על הדוח השנתי המלא האחרון (FY). יחס Cash/Debt מוגבל לתקרה של 10.0x; מעבר מהפסד לרווח ב-NI Growth מוגבל לתקרה של +60.0% כדי למנוע עיוותי בסיס אפס (צמיחה מבסיס חיובי מוצגת ללא תקרה)."
+                if _is_he_scr
+                else "📌 Methodology & Declared Caps: Quality & margins reflect latest full fiscal year (FY). Cash/Debt is capped at 10.0x; negative-to-positive earnings turnarounds in NI Growth (*) are capped at +60.0% to prevent zero-base distortion (positive-base YoY growth is uncapped)."
+            )
 
             # ── FULL 15-METRIC FINANCIAL STATEMENTS BREAKDOWN TABLE ────────────────
             st.markdown("<br>", unsafe_allow_html=True)
