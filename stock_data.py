@@ -2236,7 +2236,7 @@ def render_ticker_tape():
         f'border-radius:8px;padding:7px 14px;margin-bottom:18px;box-shadow:0 4px 6px rgba(0,0,0,0.15);overflow:hidden;">'
         f'<span style="background:rgba(16,185,129,0.14);color:#34d399;border:1px solid rgba(16,185,129,0.38);'
         f'border-radius:5px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;flex-shrink:0;" '
-        f'title="Live Yahoo market feed">🟢 Live · {_tape_hhmm}</span>'
+        f'title="Live Yahoo market feed">🟢 Live · {_tape_hhmm} · Yahoo</span>'
         f'<div class="mlx-tape-viewport"><div class="mlx-tape-track">{one_loop}{one_loop}</div></div>'
         f'</div>',
         unsafe_allow_html=True,
@@ -4211,7 +4211,8 @@ def _get_ticker_autocomplete_options():
     label_to_ticker = {}
     for tkr, info_d in sorted_items:
         nm = str(info_d.get("name") or "").strip()
-        lbl = f"{tkr} — {nm}" if nm and nm.upper() != tkr else tkr
+        # Format as "Company Name (TICKER)" sorted by Market Cap descending so typing "Micro" matches "Microsoft (MSFT)" #1!
+        lbl = f"{nm} ({tkr})" if nm and nm.upper() != tkr else tkr
         options.append(lbl)
         label_to_ticker[lbl] = tkr
     return options, label_to_ticker
@@ -5280,12 +5281,14 @@ def get_live_price_info(ticker_symbol: str):
     try:
         symbol_upper = ticker_symbol.upper().strip()
         is_tase = symbol_upper.endswith(".TA")
+        # Normalize US share-class dot notation (e.g. BRK.B -> BRK-B) for Yahoo Finance
+        yf_sym = symbol_upper if is_tase else symbol_upper.replace(".", "-")
         scale = 0.01 if is_tase else 1.0
         symbol = "₪" if is_tase else "$"
 
-        hist, _ = _fetch_direct_yahoo_chart(ticker_symbol, range_str="5d")
+        hist, _ = _fetch_direct_yahoo_chart(yf_sym, range_str="5d")
         if hist is None or hist.empty:
-            stock = yf.Ticker(ticker_symbol)
+            stock = yf.Ticker(yf_sym)
             hist = stock.history(period="2d")
 
         if len(hist) >= 2:
@@ -7877,7 +7880,7 @@ with _app_page_slot.container():
                     _hdr_eps_str = f"EPS (TTM): <b>{fmt_price(_hdr_eps_ttm, trade_curr)}</b>" if (_hdr_eps_ttm is not None and not pd.isna(_hdr_eps_ttm) and float(_hdr_eps_ttm) > 0) else ""
                     _hdr_mcap_str = f"Market Cap: <b>{fmt_money(info.get('marketCap'), trade_curr)}</b>" if info.get("marketCap") else ""
                     _hdr_ts_str = pd.Timestamp.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-                    _hdr_meta_list = [x for x in [_hdr_mcap_str, _hdr_eps_str, f"Updated: {_hdr_ts_str}"] if x]
+                    _hdr_meta_list = [x for x in [_hdr_mcap_str, _hdr_eps_str, f"Updated: {_hdr_ts_str} (Yahoo/TV)"] if x]
 
                     _emp_disp = f"{int(employees):,}" if isinstance(employees, (int, float)) else str(employees)
                     _price_lbl_hdr = "מחיר מניה חי" if st.session_state.language == "he" else "Current Price"
@@ -8741,12 +8744,24 @@ with _app_page_slot.container():
                                 # --- Margin Charts (Gross + Net/Op side by side) ---
                                 col_mg1, col_mg2 = st.columns(2)
 
-                                # Gross Margin %
-                                if gross_col and rev_col and gross_col in df_fin.columns and rev_col in df_fin.columns:
-                                    gm_df = df_fin[[rev_col, gross_col]].copy().dropna()
+                                # Gross Margin % (derive GP = Revenue - COGS for any period where GP is missing so range aligns with 2026!)
+                                _cor_col_gm = 'Cost Of Revenue' if 'Cost Of Revenue' in df_fin.columns else (
+                                    'Cost of Revenue' if 'Cost of Revenue' in df_fin.columns else None
+                                )
+                                if rev_col and rev_col in df_fin.columns and (gross_col or _cor_col_gm):
+                                    gm_df = pd.DataFrame(index=df_fin.index)
+                                    gm_df[rev_col] = pd.to_numeric(df_fin[rev_col], errors="coerce")
+                                    if gross_col and gross_col in df_fin.columns:
+                                        gm_df["_gp"] = pd.to_numeric(df_fin[gross_col], errors="coerce")
+                                    else:
+                                        gm_df["_gp"] = np.nan
+                                    if _cor_col_gm and _cor_col_gm in df_fin.columns:
+                                        _cor_s = pd.to_numeric(df_fin[_cor_col_gm], errors="coerce").abs()
+                                        gm_df["_gp"] = gm_df["_gp"].fillna(gm_df[rev_col] - _cor_s)
+                                    gm_df = gm_df.dropna()
                                     gm_df = gm_df[gm_df[rev_col] != 0]
                                     if not gm_df.empty:
-                                        gm_df['Gross Margin (%)'] = (gm_df[gross_col] / gm_df[rev_col]) * 100
+                                        gm_df['Gross Margin (%)'] = (gm_df['_gp'] / gm_df[rev_col]) * 100
                                         gm_x = [str(idx) for idx in gm_df.index]
                                         fig_gm = go.Figure()
                                         fig_gm.add_trace(go.Scatter(
@@ -8771,6 +8786,12 @@ with _app_page_slot.container():
                                         )
                                         fig_gm = apply_tradingview_plotly_style(fig_gm)
                                         col_mg1.plotly_chart(fig_gm, use_container_width=True)
+                                        if str(gm_df.index[-1]) != str(df_fin.index[-1]):
+                                            col_mg1.caption(
+                                                f"ℹ️ Gross Margin ends at {gm_df.index[-1]} ({df_fin.index[-1]} Cost of Revenue not yet reported separately)."
+                                                if st.session_state.language == "en"
+                                                else f"ℹ️ מרווח גולמי מסתיים ב-{gm_df.index[-1]} (עלות ההכנסות ל-{df_fin.index[-1]} טרם דווחה בנפרד)."
+                                            )
 
                                 # Net / Operating Profit Margin %
                                 if rev_col and earn_target_col and rev_col in df_fin.columns and earn_target_col in df_fin.columns:
@@ -9174,45 +9195,49 @@ with _app_page_slot.container():
                                     p_map = period_map_he if st.session_state.language == "he" else period_map_en
                                     chart_rec['PeriodName'] = chart_rec['period'].map(p_map).fillna(chart_rec['period'])
                             
+                                    # Explicit breakdown summary above chart so even 1-month or all-Buy consensus is transparent (never an unlabeled green block!)
+                                    _lat_rec = chart_rec.iloc[0]
+                                    _sb_n = int(_lat_rec.get('strongBuy', 0) or 0)
+                                    _b_n  = int(_lat_rec.get('buy', 0) or 0)
+                                    _h_n  = int(_lat_rec.get('hold', 0) or 0)
+                                    _s_n  = int(_lat_rec.get('sell', 0) or 0)
+                                    _ss_n = int(_lat_rec.get('strongSell', 0) or 0)
+                                    _tot_an = _sb_n + _b_n + _h_n + _s_n + _ss_n
+                                    st.caption(
+                                        f"📋 Latest Period ({_lat_rec['PeriodName']} · {_tot_an} Analysts): "
+                                        f"🟢 Strong Buy: **{_sb_n}** · Buy: **{_b_n}** · "
+                                        f"🟡 Hold: **{_h_n}** · 🟠 Sell: **{_s_n}** · 🔴 Strong Sell: **{_ss_n}**"
+                                    )
+
                                     fig_rec = go.Figure()
-                            
-                                    fig_rec.add_trace(go.Bar(
-                                        x=chart_rec['PeriodName'],
-                                        y=chart_rec['strongBuy'],
-                                        name=tr("strong_buy"),
-                                        marker_color='#10B981'
-                                    ))
-                                    fig_rec.add_trace(go.Bar(
-                                        x=chart_rec['PeriodName'],
-                                        y=chart_rec['buy'],
-                                        name=tr("buy"),
-                                        marker_color='#34D399'
-                                    ))
-                                    fig_rec.add_trace(go.Bar(
-                                        x=chart_rec['PeriodName'],
-                                        y=chart_rec['hold'],
-                                        name=tr("hold"),
-                                        marker_color='#FBBF24'
-                                    ))
-                                    fig_rec.add_trace(go.Bar(
-                                        x=chart_rec['PeriodName'],
-                                        y=chart_rec['sell'],
-                                        name=tr("sell"),
-                                        marker_color='#F87171'
-                                    ))
-                                    fig_rec.add_trace(go.Bar(
-                                        x=chart_rec['PeriodName'],
-                                        y=chart_rec['strongSell'],
-                                        name=tr("strong_sell"),
-                                        marker_color='#EF4444'
-                                    ))
-                            
+                                    _rec_series = [
+                                        ("strongBuy",  tr("strong_buy"),  "#059669"),
+                                        ("buy",        tr("buy"),         "#34D399"),
+                                        ("hold",       tr("hold"),        "#F59E0B"),
+                                        ("sell",       tr("sell"),        "#FB923C"),
+                                        ("strongSell", tr("strong_sell"), "#EF4444"),
+                                    ]
+                                    for _rk, _rlbl, _rcol in _rec_series:
+                                        _yvals = [int(v or 0) for v in chart_rec[_rk].tolist()]
+                                        _txts = [f"{_rlbl}: {v}" if v > 0 else "" for v in _yvals]
+                                        fig_rec.add_trace(go.Bar(
+                                            x=chart_rec['PeriodName'],
+                                            y=_yvals,
+                                            name=_rlbl,
+                                            marker_color=_rcol,
+                                            text=_txts,
+                                            textposition="inside",
+                                            insidetextanchor="middle",
+                                            textfont=dict(color="#ffffff", size=11),
+                                        ))
+
                                     fig_rec.update_layout(
                                         barmode='stack',
+                                        showlegend=True,
                                         yaxis_title=tr("analysts_count_label"),
-                                        xaxis_title=tr("recommendation_period"),
-                                        margin=dict(t=30, b=20, l=40, r=40),
-                                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                                        xaxis=dict(title=tr("recommendation_period"), type="category"),
+                                        margin=dict(t=40, b=20, l=40, r=40),
+                                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                                     )
                                     st.plotly_chart(fig_rec, use_container_width=True)
 
@@ -10427,8 +10452,6 @@ with _app_page_slot.container():
                         # TAB 8: INSIDER & OWNERSHIP
                         # ==========================================
                         elif _active_dash_tab == "tab8":
-                            st.subheader(tr("insider_trading_title"))
-
                             major_holders = pd.DataFrame(info["_yf_major_holders"]) if isinstance(info.get("_yf_major_holders"), list) and info["_yf_major_holders"] else None
                             insider_trans = pd.DataFrame(info["_yf_insider_trans"]) if isinstance(info.get("_yf_insider_trans"), list) and info["_yf_insider_trans"] else None
                             if major_holders is None or insider_trans is None:
@@ -10441,6 +10464,16 @@ with _app_page_slot.container():
                                 major_holders = _fetch_nasdaq_institutional_fallback(ticker_input)
                             if insider_trans is None or (hasattr(insider_trans, "empty") and insider_trans.empty):
                                 insider_trans = _fetch_openinsider_transactions(ticker_input)
+
+                            _has_ins_tx = (insider_trans is not None and not insider_trans.empty)
+                            if _has_ins_tx:
+                                st.subheader(tr("insider_trading_title"))
+                            else:
+                                st.subheader(
+                                    "🏛️ אחזקות מוסדיות ומבנה בעלות (אין עסקאות בעלי עניין אחרונות)"
+                                    if st.session_state.language == "he"
+                                    else "🏛️ Institutional & Shareholder Ownership (No Recent Form 4 Insider Filings)"
+                                )
                     
                             # 1. Shareholder Ownership Breakdown
                             st.write(f"### {tr('major_holders_title')}")
@@ -10549,7 +10582,13 @@ with _app_page_slot.container():
                                 df_formatted = pd.DataFrame(formatted_rows)
                                 st.dataframe(df_formatted, use_container_width=True, hide_index=True)
                             else:
-                                st.info(tr("no_insider_data"))
+                                render_empty_state(
+                                    "Recent Insider Transactions (SEC Form 4)" if st.session_state.language == "en" else "עסקאות בעלי עניין אחרונות (Form 4)",
+                                    f"No recent Form 4 insider buy/sell filings were returned by live feeds for {ticker_input} (foreign ADR issuers file Form 6-K/20-F instead of Form 4)."
+                                    if st.session_state.language == "en"
+                                    else f"לא נמצאו דיווחי Form 4 אחרונים של בעלי עניין עבור {ticker_input} בפיד החי (מנפיקי ADR זרים אינם מדווחים Form 4).",
+                                    lang=st.session_state.language,
+                                )
 
                         # ==========================================
                         # TAB 9: FINANCIAL PROJECTIONS
@@ -11088,7 +11127,28 @@ with _app_page_slot.container():
 
                             st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
                         else:
-                            st.error(tr("could_not_load_live_data").format(ticker=ticker))
+                            col_card, col_btn, col_remove = st.columns([6, 2, 1])
+                            col_card.markdown(
+                                f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;padding:10px 15px;'
+                                f'display:flex;justify-content:space-between;align-items:center;height:50px;">'
+                                f'<span style="font-size:15px;font-weight:700;color:#ffffff;">{ticker}</span>'
+                                f'<span style="color:#fbbf24;font-size:12px;font-weight:600;" title="Live quote unavailable from Yahoo feed">N/A — Live quote unavailable</span>'
+                                f'</div>',
+                                unsafe_allow_html=True,
+                            )
+                            col_btn.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+                            col_btn.button(
+                                tr("analyze_ticker").format(ticker=ticker),
+                                key=f"btn_na_{ticker}_{section['title']}_{idx}",
+                                on_click=navigate_to_dashboard,
+                                args=(ticker,),
+                                use_container_width=True,
+                            )
+                            col_remove.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+                            if col_remove.button("🗑️", key=f"remove_na_{ticker}_{section['title']}_{idx}", help=tr("remove_from_watchlist"), use_container_width=True):
+                                section["tickers"].remove(ticker)
+                                save_watchlists(st.session_state.watchlists)
+                                st.rerun()
                 else:
                     st.info("This section is currently empty. Add tickers to it above!")
                 st.markdown("---")
