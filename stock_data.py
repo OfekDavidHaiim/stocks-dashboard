@@ -51,6 +51,14 @@ from periods import (
     parse_quarter_label,
     validate_year1_vs_ltm,
 )
+from metrics_registry import (
+    DCF_GROWTH_CAP_PCT,
+    METRICS,
+    compute_margin_of_safety,
+    compute_upside_to_fair_value,
+    describe_extreme_mos,
+    format_dcf_cap_notice,
+)
 from transitions import (
     view_key,
     inject_transition_css,
@@ -9081,12 +9089,8 @@ with _app_page_slot.container():
                             if eps_5y_disp is not None:
                                 val_col3.metric(tr("eps_growth_next_5yrs"), f"{eps_5y_disp:.2f}%")
                                 st.caption(tr("growth_rate_caption"))
-                                if float(eps_5y_disp) > 18.0:
-                                    _cap_expl = (
-                                        f"ℹ️ שים לב: קונצנזוס/צפי צמיחת EPS ל-5 שנים ({float(eps_5y_disp):+.1f}%) גבוה מתקרת השמרנות המוסדית — ולכן במודלי ה-DCF ל-20 שנה למטה קצב הצמיחה נחתך אוטומטית לתקרה של **18.0%** כדי למנוע הערכות מנופחות."
-                                        if st.session_state.language == "he"
-                                        else f"ℹ️ Note: Implied / analyst 5Y EPS growth ({float(eps_5y_disp):+.1f}%) exceeds our institutional DCF guardrail — automatically capped at **18.0%** inside the 20-year DCF models below to prevent unrealistic compounding."
-                                    )
+                                _cap_expl = format_dcf_cap_notice(eps_5y_disp, lang=st.session_state.language)
+                                if _cap_expl:
                                     st.info(_cap_expl)
                             else:
                                 val_col3.metric(tr("eps_growth_next_5yrs"), tr("na"))
@@ -9114,8 +9118,8 @@ with _app_page_slot.container():
                                 weighted_iv = simple_iv
                                 simple_fp   = sum(fp_list) / len(fp_list)
                                 weighted_fp = simple_fp
-                                margin_of_safety = ((simple_iv - current_price) / simple_iv) * 100 if simple_iv > 0 else 0.0
-                                upside_pct = ((simple_iv - current_price) / current_price) * 100 if current_price > 0 else 0.0
+                                margin_of_safety = compute_margin_of_safety(simple_iv, current_price) or 0.0
+                                upside_pct = compute_upside_to_fair_value(simple_iv, current_price) or 0.0
                                 val_years = val_meta.get('years', 5)
                                 consensus_cagr = (((simple_fp / current_price) ** (1 / val_years) - 1) * 100) if (current_price > 0 and simple_fp > 0) else 0.0
                                 bullish_count = sum(1 for iv in iv_list if iv >= current_price)
@@ -9168,21 +9172,30 @@ with _app_page_slot.container():
                                                 f"and converted to **{_val_trade_curr}** at `1 {_val_fin_curr} = {_val_fx:.4f} {_val_trade_curr}` → **{_val_trade_sym}{simple_iv:,.2f}**"
                                             )
 
-                                # Main consensus metrics
+                                # Main consensus metrics (canonical definitions & tooltips from metrics_registry.py)
                                 upside_5y_pct = ((simple_fp - current_price) / current_price) * 100 if current_price > 0 else 0.0
+                                _mos_help = METRICS["margin_of_safety"]["help_he" if is_he_tab4 else "help"]
+                                _up_help = METRICS["upside_to_fair_value"]["help_he" if is_he_tab4 else "help"]
                                 mc1, mc2, mc3, mc4, mc5, mc6 = st.columns(6)
                                 site_val_lbl = "💎 Moatlyx Value (היום)" if is_he_tab4 else "💎 Moatlyx Value (Today)"
-                                mc1.metric(site_val_lbl, f"{_val_trade_sym}{simple_iv:,.2f}", f"{upside_pct:+.1f}%")
+                                mc1.metric(site_val_lbl, f"{_val_trade_sym}{simple_iv:,.2f}", f"{upside_pct:+.1f}% Upside", help=_up_help)
                                 target_5y_lbl = f"🚀 Moatlyx יעד ל-{val_years} שנים" if is_he_tab4 else f"🚀 Moatlyx {val_years}Y Target"
                                 mc2.metric(target_5y_lbl, f"{_val_trade_sym}{simple_fp:,.2f}", f"{upside_5y_pct:+.1f}%")
                                 mc3.metric(tr("current_market_price"), f"{_val_trade_sym}{current_price:,.2f}")
                                 if simple_iv > current_price:
-                                    mc4.metric(tr("consensus_margin_safety"), f"{margin_of_safety:.2f}%", "▲ " + tr("undervalued"))
+                                    mc4.metric(tr("consensus_margin_safety"), f"{margin_of_safety:+.2f}%", "▲ " + tr("undervalued"), help=_mos_help)
                                 else:
-                                    mc4.metric(tr("consensus_margin_safety"), f"{margin_of_safety:.2f}%", "▼ " + tr("overvalued_sign"), delta_color="inverse")
+                                    mc4.metric(tr("consensus_margin_safety"), f"{margin_of_safety:+.2f}%", "▼ " + tr("overvalued_sign"), delta_color="inverse", help=_mos_help)
                                 bull_lbl = "📊 מודלים חיוביים" if is_he_tab4 else "📊 Bullish Models"
                                 mc5.metric(bull_lbl, f"{bullish_count} / {len(val_models)}")
                                 mc6.metric(tr("consensus_cagr"), f"{consensus_cagr:.2f}%")
+
+                                _ext_mos_msg = describe_extreme_mos(
+                                    margin_of_safety, simple_iv, current_price,
+                                    currency_sym=_val_trade_sym, lang=st.session_state.language
+                                )
+                                if _ext_mos_msg:
+                                    st.warning(_ext_mos_msg)
 
                                 # Robust distribution strip: Median + Min–Max Range + Outlier transparency
                                 _out_txt = (
@@ -9253,31 +9266,37 @@ with _app_page_slot.container():
                                         st.dataframe(sens_df, use_container_width=True)
 
                                 with details_col:
-                                    st.subheader(tr("individual_model_targets").format(years=val_years))
-                                    # Full sortable model table
+                                    _tbl_hdr_t4 = (
+                                        f"📊 מודלי הערכת שווי — היום מול יעד ל-{val_years} שנים"
+                                        if is_he_tab4
+                                        else f"📊 Valuation Models — Today vs {val_years}Y Target"
+                                    )
+                                    st.subheader(_tbl_hdr_t4)
+                                    # Full sortable model table (column headers strictly match data horizon: Today vs 5Y Target)
                                     model_rows = []
+                                    _iv_col_lbl = f"Today IV ({_val_trade_curr})" if _val_fin_curr != _val_trade_curr else "Intrinsic Value (Today)"
                                     for name, val_data in val_models.items():
                                         fv = val_data.get('future_price_5y', val_data.get('future_price', 0))
                                         iv = val_data['intrinsic_value']
-                                        upside_iv = ((iv - current_price) / current_price * 100) if current_price > 0 else 0
+                                        upside_iv = compute_upside_to_fair_value(iv, current_price) or 0.0
                                         verdict = "✅" if iv >= current_price else "❌"
                                         row_dict = {"Model": name}
                                         if _val_fin_curr != _val_trade_curr:
-                                            row_dict[f"Native ({_val_fin_curr})"] = f"{_val_fin_sym}{val_data.get('intrinsic_value_fin', iv):,.2f}"
-                                        row_dict[f"Intrinsic ({_val_trade_curr})" if _val_fin_curr != _val_trade_curr else "Intrinsic Value"] = f"{_val_trade_sym}{iv:,.2f}"
-                                        row_dict["Upside IV"] = f"{'▲' if upside_iv >= 0 else '▼'}{abs(upside_iv):.1f}%"
+                                            row_dict[f"Today Native ({_val_fin_curr})"] = f"{_val_fin_sym}{val_data.get('intrinsic_value_fin', iv):,.2f}"
+                                        row_dict[_iv_col_lbl] = f"{_val_trade_sym}{iv:,.2f}"
+                                        row_dict["Upside to Fair Value"] = f"{'▲' if upside_iv >= 0 else '▼'}{abs(upside_iv):.1f}%"
                                         row_dict[f"{val_years}Y Target"] = f"{_val_trade_sym}{fv:,.2f}"
                                         row_dict["Verdict"] = verdict
                                         model_rows.append(row_dict)
                                     # Add Average (Moatlyx Value) summary row
-                                    avg_upside_iv = ((simple_iv - current_price) / current_price * 100) if current_price > 0 else 0
+                                    avg_upside_iv = compute_upside_to_fair_value(simple_iv, current_price) or 0.0
                                     avg_row_name = "⭐ Moatlyx Value (ממוצע)" if is_he_tab4 else "⭐ Moatlyx Value (Average)"
                                     avg_row = {"Model": avg_row_name}
                                     if _val_fin_curr != _val_trade_curr:
                                         _avg_iv_fin_tbl = sum(v.get('intrinsic_value_fin', v['intrinsic_value']) for v in val_models.values()) / len(val_models)
-                                        avg_row[f"Native ({_val_fin_curr})"] = f"{_val_fin_sym}{_avg_iv_fin_tbl:,.2f}"
-                                    avg_row[f"Intrinsic ({_val_trade_curr})" if _val_fin_curr != _val_trade_curr else "Intrinsic Value"] = f"{_val_trade_sym}{simple_iv:,.2f}"
-                                    avg_row["Upside IV"] = f"{'▲' if avg_upside_iv >= 0 else '▼'}{abs(avg_upside_iv):.1f}%"
+                                        avg_row[f"Today Native ({_val_fin_curr})"] = f"{_val_fin_sym}{_avg_iv_fin_tbl:,.2f}"
+                                    avg_row[_iv_col_lbl] = f"{_val_trade_sym}{simple_iv:,.2f}"
+                                    avg_row["Upside to Fair Value"] = f"{'▲' if avg_upside_iv >= 0 else '▼'}{abs(avg_upside_iv):.1f}%"
                                     avg_row[f"{val_years}Y Target"] = f"{_val_trade_sym}{simple_fp:,.2f}"
                                     avg_row["Verdict"] = "✅" if simple_iv >= current_price else "❌"
                                     model_rows.append(avg_row)
@@ -9335,8 +9354,8 @@ with _app_page_slot.container():
                                         _def_yr_idx = valid_years.index(_past_only[0])
                                     elif len(valid_years) > 1:
                                         _def_yr_idx = len(valid_years) - 1
-                                    selected_year = st.selectbox(tr("select_historical_year"), valid_years, index=_def_yr_idx, key="tm_selected_year")
-                                    projection_years = st.slider(tr("select_forecast_horizon"), min_value=1, max_value=5, value=3 if int(selected_year) <= current_year - 3 else 5, step=1, key="backtest_horizon")
+                                    selected_year = st.selectbox(tr("select_historical_year"), valid_years, index=_def_yr_idx, key=f"tm_selected_year_{ticker_input}")
+                                    projection_years = st.slider(tr("select_forecast_horizon"), min_value=1, max_value=5, value=3 if int(selected_year) <= current_year - 3 else 5, step=1, key=f"backtest_horizon_{ticker_input}_{selected_year}")
 
                                     if selected_year:
                                         target_year = selected_year + projection_years
@@ -9453,35 +9472,39 @@ with _app_page_slot.container():
                                                     f"💱 Base starting metrics are in company reporting currency ({tm_fin_curr}); "
                                                     f"valuation results are converted to {tm_trade_curr} ({cs()})."
                                                 )
+                                            _tm_k = f"{ticker_input}_{selected_year}"
                                             st.markdown(f"**{tr('base_starting_metrics')}**")
                                             col_m1, col_m2, col_m3 = st.columns(3)
                                             user_eps = col_m1.number_input(tr("base_eps"), value=float(hist_eps), step=0.1,
-                                                                           format="%.2f")
+                                                                           format="%.2f", key=f"tm_eps_{_tm_k}")
                                             user_rev_ps = col_m2.number_input(tr("base_rev_share"),
                                                                               value=float(hist_rev_per_share), step=0.5,
-                                                                              format="%.2f")
+                                                                              format="%.2f", key=f"tm_revps_{_tm_k}")
                                             user_fcf_ps = col_m3.number_input(tr("base_fcf_share"),
                                                                               value=float(hist_fcf_per_share), step=0.1,
-                                                                              format="%.2f")
+                                                                              format="%.2f", key=f"tm_fcfps_{_tm_k}")
 
                                             st.markdown(f"**{tr('growth_assumptions')}**")
                                             col_g1, col_g2 = st.columns(2)
                                             user_earn_growth = col_g1.number_input(tr("earnings_fcf_growth_cagr"),
                                                                                    value=float(def_earn_g), step=0.5,
-                                                                                   format="%.2f")
+                                                                                   format="%.2f", key=f"tm_eg_{_tm_k}")
                                             user_rev_growth = col_g2.number_input(tr("revenue_growth_cagr"),
                                                                                   value=float(def_rev_g), step=0.5,
-                                                                                  format="%.2f")
+                                                                                  format="%.2f", key=f"tm_rg_{_tm_k}")
+                                            _tm_cap_notice = format_dcf_cap_notice(user_earn_growth, lang=st.session_state.language)
+                                            if _tm_cap_notice:
+                                                st.info(_tm_cap_notice)
 
                                             st.markdown(
                                                 f"**{tr('exit_multiples')}**")
                                             col_e1, col_e2, col_e3 = st.columns(3)
                                             user_exit_pe = col_e1.number_input(tr("target_pe"), value=float(default_exit_pe),
-                                                                               step=1.0)
+                                                                               step=1.0, key=f"tm_pe_{_tm_k}")
                                             user_exit_ps = col_e2.number_input(tr("target_ps"), value=float(default_exit_ps),
-                                                                               step=0.5)
+                                                                               step=0.5, key=f"tm_ps_{_tm_k}")
                                             user_exit_pfcf = col_e3.number_input(tr("target_pfcf"),
-                                                                                 value=float(default_exit_pfcf), step=1.0)
+                                                                                 value=float(default_exit_pfcf), step=1.0, key=f"tm_pfcf_{_tm_k}")
 
                                             # --- Reconstruct the info object to inject into calculate_valuations ---
                                             if is_latest_year:

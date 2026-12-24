@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from metrics_registry import METRICS, compute_margin_of_safety
 
 
 def _sfloat(val):
@@ -120,8 +121,11 @@ def _estimate_screener_fair_value(row: dict):
     else:
         fair_v = sum(vals_sorted) / len(vals_sorted)
 
-    mos = ((fair_v - price) / price) * 100.0
-    mos = min(max(mos, -85.0), 250.0)
+    mos_raw = compute_margin_of_safety(fair_v, price)
+    if mos_raw is None:
+        return None, None
+    # Keep wide range without distorting extreme outliers in scatter plots; same canonical (IV - Price)/IV formula!
+    mos = min(max(mos_raw, -300.0), 90.0)
     return round(fair_v, 2), round(mos, 1)
 
 
@@ -218,7 +222,7 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
         hm_c1, hm_c2 = st.columns([2, 1.5])
         color_options = {
             "composite_score": ("ציון איכות כולל (0–100)" if is_he else "Composite Quality Score (0–100)"),
-            "margin_of_safety": ("מרווח ביטחון / אפסייד שווי הוגן (%)" if is_he else "Margin of Safety / Valuation Upside (%)"),
+            "margin_of_safety": (METRICS["margin_of_safety"]["label_he"] if is_he else METRICS["margin_of_safety"]["label"]),
             "revenue_growth": ("צמיחת הכנסות שנתית (%)" if is_he else "Revenue Growth YoY (%)"),
             "rule_of_40": ("מדד Rule of 40 (צמיחה + FCF Margin %)" if is_he else "Rule of 40 (Rev Growth + FCF Margin %)"),
         }
