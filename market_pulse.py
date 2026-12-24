@@ -90,6 +90,13 @@ def _compute_rsi_14(close: pd.Series):
     return float(v) if pd.notna(v) else None
 
 
+def prefetch_market_pulse_data() -> None:
+    """Warm macro + sector ETF close series cache during page-switch skeleton."""
+    macro_syms = [m["sym"] for m in MACRO_ASSETS]
+    sec_syms = [s[0] for s in SECTOR_ETFS]
+    _fetch_batch_series(macro_syms + sec_syms, range_str="1y")
+
+
 def render_market_pulse_page(
     watchlists_dict: dict,
     active_watchlist: str,

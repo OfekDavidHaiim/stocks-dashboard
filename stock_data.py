@@ -22,6 +22,21 @@ st.set_page_config(
     layout="wide",
 )
 
+from transitions import (
+    view_key,
+    slot_container_key,
+    slot_container,
+    inject_transition_css,
+    skeleton_header_html,
+    skeleton_body_html,
+    scroll_to_top_once,
+    build_company_header_html,
+    begin_slot_transition,
+    commit_slot_key,
+)
+# Inject dark #131722 background + transition shimmer CSS immediately on first frame (before heavy imports)
+inject_transition_css()
+
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -39,7 +54,7 @@ from advanced_charts import (
 from forensic_engine import compute_forensic_analysis, generate_investment_memo_html
 from portfolio_xray import render_portfolio_xray
 from screener_v2 import render_screener_v2_hub
-from market_pulse import render_market_pulse_page
+from market_pulse import render_market_pulse_page, prefetch_market_pulse_data
 from formatting import fmt_money, fmt_price, fmt_pct, fmt_pct_already, fmt_ratio, fmt_num
 from money import (
     Money,
@@ -82,16 +97,6 @@ from sanity import (
     sanity as _sanity_check,
     infer_growth_metric_for_column as _infer_sanity_metric,
     filter_series_sanity as _filter_series_sanity,
-)
-from transitions import (
-    view_key,
-    inject_transition_css,
-    skeleton_header_html,
-    skeleton_body_html,
-    scroll_to_top_once,
-    build_company_header_html,
-    begin_slot_transition,
-    commit_slot_key,
 )
 
 IS_CLOUD_MODE = bool(os.environ.get("RENDER") or os.environ.get("MOATLYX_CLOUD"))
@@ -841,7 +846,6 @@ st.markdown(
     """,
     unsafe_allow_html=True
 )
-inject_transition_css()
 
 # --- RTL Styling Injection if Hebrew is Selected ---
 if st.session_state.language == "he":
@@ -7576,9 +7580,12 @@ _sync_query_params()
 # Render top ticker tape (instant CSS track)
 render_ticker_tape()
 
-# === CENTRAL TRANSITION SLOT (Stage 4 P0-1) ===
+# Dedicated scroll slot (never shifts sibling delta indices)
+_scroll_slot = st.empty()
+
+# === CENTRAL TRANSITION SLOT (Layer A Item 1 — All-Path Atomic Keyed Transitions) ===
 # Fixed page slot: switching ANY top-level view (Sidebar, direct URL, refresh) atomically displays skeleton FIRST,
-# prefetches that view's primary data WHILE skeleton is visible, and only then swaps to the rendered view!
+# prefetches that view's primary data WHILE skeleton is visible, and mounts a keyed container so React unmounts the prior page cleanly!
 _app_page_slot = st.empty()
 _active_page_key = view_key(
     st.session_state.page_selector,
@@ -7595,6 +7602,7 @@ _page_transitioned = begin_slot_transition(
     subtitle="Fetching live market & financial data...",
     include_header=True,
     scroll=True,
+    scroll_slot=_scroll_slot,
 )
 if _page_transitioned:
     try:
@@ -7612,10 +7620,26 @@ if _page_transitioned:
             _sc_pre = load_screener_cache()
             if _sc_pre and _sc_pre.get("top_20"):
                 fetch_live_spot_prices_batch(tuple(str(s.get("ticker", "")).upper() for s in _sc_pre["top_20"][:5] if s.get("ticker")))
+        elif _p_cur == "Market Pulse":
+            prefetch_market_pulse_data()
+        elif _p_cur == "Watchlist":
+            _wl_cur_secs = st.session_state.get("watchlists", {}).get(st.session_state.get("active_watchlist", ""), [])
+            _wl_syms = tuple(t for sec in _wl_cur_secs for t in sec.get("tickers", []) if t)[:24]
+            if _wl_syms:
+                fetch_live_spot_prices_batch(_wl_syms)
+        elif _p_cur == "Portfolio":
+            _p_dict_pre = st.session_state.get("portfolio_dict") or load_portfolio()
+            _p_act_pre = st.session_state.get("active_portfolio") or (next(iter(_p_dict_pre.keys()), None) if isinstance(_p_dict_pre, dict) else None)
+            _p_items_pre = _p_dict_pre.get(_p_act_pre, []) if (_p_act_pre and isinstance(_p_dict_pre, dict)) else []
+            _p_syms_pre = tuple({str(it.get("symbol", "")).upper().strip() for it in _p_items_pre if it.get("symbol")})
+            if _p_syms_pre:
+                fetch_live_spot_prices_batch(_p_syms_pre)
+            if "usd_rate" not in st.session_state:
+                st.session_state.usd_rate = get_usd_ils_rate()
     except Exception:
         pass
 
-with _app_page_slot.container():
+with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_key)):
     # ==========================================
     # PAGE 1: DASHBOARD
     # ==========================================
@@ -7640,6 +7664,9 @@ with _app_page_slot.container():
             _sel_lbl = st.session_state.get("_dash_quick_search")
             if _sel_lbl and _sel_lbl in _ac_map:
                 st.session_state._pending_quick_ticker = _ac_map[_sel_lbl]
+                st.session_state.pop("_rendered_dash_section_key", None)
+                st.session_state.pop("_rendered_t2_key", None)
+                st.session_state.pop("_rendered_tm_yr_key", None)
             st.session_state._dash_quick_search = None
 
         _srch_c1, _srch_c2 = st.columns([3.2, 2.8])
@@ -7676,17 +7703,22 @@ with _app_page_slot.container():
 
         _requested_ticker = _pending_quick_t or (_typed_ticker if (_submitted_ticker and _typed_ticker) else None)
         _prefetched_dash_data = None
+        _ticker_just_switched = False
         if _requested_ticker and _requested_ticker != st.session_state.selected_ticker:
+            _ticker_just_switched = True
             _t_key = view_key("Dashboard", _requested_ticker, st.session_state.get("_saved_dash_tab", "tab1"))
             _dash_body.markdown(
                 skeleton_header_html(_requested_ticker, "fetching live price, 10Y financials & 9 valuation models...") + skeleton_body_html(),
                 unsafe_allow_html=True,
             )
-            scroll_to_top_once(_t_key)
+            scroll_to_top_once(_t_key, slot=_scroll_slot)
             _chk_res = fetch_financial_data(_requested_ticker)
             _chk_hist = _chk_res[6] if _chk_res and len(_chk_res) >= 7 else None
             if _chk_hist is not None and not _chk_hist.empty:
                 st.session_state.selected_ticker = _requested_ticker
+                st.session_state.pop("_rendered_dash_section_key", None)
+                st.session_state.pop("_rendered_t2_key", None)
+                st.session_state.pop("_rendered_tm_yr_key", None)
                 _prefetched_dash_data = _chk_res
                 _sync_query_params()
             else:
@@ -7699,154 +7731,173 @@ with _app_page_slot.container():
 
         ticker_input = st.session_state.selected_ticker
         if ticker_input and _prefetched_dash_data is None and ticker_input != st.session_state.get("_last_loaded_dash_ticker"):
+            _ticker_just_switched = True
             _t_key2 = view_key("Dashboard", ticker_input, st.session_state.get("_saved_dash_tab", "tab1"))
             _dash_body.markdown(
                 skeleton_header_html(ticker_input, "fetching live price, 10Y financials & 9 valuation models...") + skeleton_body_html(),
                 unsafe_allow_html=True,
             )
-            scroll_to_top_once(_t_key2)
+            scroll_to_top_once(_t_key2, slot=_scroll_slot)
             _prefetched_dash_data = fetch_financial_data(ticker_input)
 
+        # Warm active section external data WHILE the ticker skeleton is still visibly mounted
+        if ticker_input and _ticker_just_switched and _prefetched_dash_data is not None:
+            try:
+                _pre_info = _prefetched_dash_data[7] if len(_prefetched_dash_data) >= 8 else {}
+                _pre_tab = st.session_state.get("_saved_dash_tab", "tab1")
+                if _pre_tab == "tab1":
+                    fetch_earnings_surprise_data(ticker_input)
+                elif _pre_tab == "tab6":
+                    _ps_sec = (_pre_info or {}).get("sector", "")
+                    _ps_ind = (_pre_info or {}).get("industry", "")
+                    if (_ps_ind and _ps_ind in INDUSTRY_ETF_MAP) or (_ps_sec and _ps_sec in SECTOR_ETF_MAP):
+                        get_sector_sentiment_data(ticker_input, _ps_sec, _ps_ind)
+                    fetch_stock_news(ticker_input, limit=16)
+                elif _pre_tab == "tab8":
+                    _fetch_openinsider_transactions(ticker_input)
+            except Exception:
+                pass
+
         if ticker_input:
-            with _dash_body.container():
-                df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, history, info = (
-                    _prefetched_dash_data if _prefetched_dash_data is not None else fetch_financial_data(ticker_input)
+            df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, history, info = (
+                _prefetched_dash_data if _prefetched_dash_data is not None else fetch_financial_data(ticker_input)
+            )
+            st.session_state._last_loaded_dash_ticker = ticker_input
+            if info:
+                currency = info.get("_trade_currency") or info.get("currency", "USD")
+                st.session_state.currency_symbol = currency_symbol_for(currency)
+                st.session_state["fin_currency"] = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or currency)
+
+            if history is not None and not history.empty:
+                # --- Precompute Valuation & Financial Metrics (True 10-Year Historical Series) ---
+                shares_out = _get_effective_shares(info)
+                trade_curr = _norm_currency_code(info.get("_trade_currency") or info.get("currency", "USD")) if info else "USD"
+                fin_curr = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or trade_curr) if info else trade_curr
+                fx_fin_to_trade, fx_series = get_fx_data(fin_curr, trade_curr)
+                if not fx_fin_to_trade or fx_fin_to_trade <= 0:
+                    fx_fin_to_trade = (info.get("_fx_fin_to_trade") if info else None) or 1.0
+
+                h_idx_naive = pd.to_datetime(history.index).tz_localize(None)
+
+                # 1. Historical Split-Adjusted Share Count for 10Y Market Cap
+                hist_shares_series = pd.Series(float(shares_out), index=history.index)
+                try:
+                    sh_pts = pd.Series(dtype=float)
+                    if df_fin_q is not None and not df_fin_q.empty:
+                        sh_col_q = 'Diluted Average Shares' if 'Diluted Average Shares' in df_fin_q.columns else (
+                            'Basic Average Shares' if 'Basic Average Shares' in df_fin_q.columns else None)
+                        if sh_col_q:
+                            sq = pd.to_numeric(df_fin_q[sh_col_q], errors='coerce').dropna()
+                            sq = sq[sq > 0]
+                            if not sq.empty:
+                                q_dates = pd.PeriodIndex(sq.index, freq='Q').end_time.tz_localize(None)
+                                sh_pts = pd.Series(sq.values, index=q_dates)
+                    if sh_pts.empty and df_fin_a is not None and not df_fin_a.empty:
+                        sh_col_a = 'Diluted Average Shares' if 'Diluted Average Shares' in df_fin_a.columns else (
+                            'Basic Average Shares' if 'Basic Average Shares' in df_fin_a.columns else None)
+                        if sh_col_a:
+                            sa = pd.to_numeric(df_fin_a[sh_col_a], errors='coerce').dropna()
+                            sa = sa[sa > 0]
+                            if not sa.empty:
+                                a_dates = pd.to_datetime([f"{int(y)}-12-31" for y in sa.index])
+                                sh_pts = pd.Series(sa.values, index=a_dates)
+                    if not sh_pts.empty:
+                        sh_pts = sh_pts[~sh_pts.index.duplicated(keep='last')].sort_index()
+                        sh_daily = sh_pts.reindex(h_idx_naive.union(sh_pts.index)).sort_index().ffill().bfill().reindex(h_idx_naive)
+                        if shares_out > 1:
+                            sh_daily.loc[h_idx_naive > sh_pts.index[-1]] = float(shares_out)
+                        sh_daily.index = history.index
+                        hist_shares_series = sh_daily
+                except Exception:
+                    pass
+
+                history['Market Cap (T)'] = (history['Close'] * hist_shares_series) / 1e12
+
+                # 2. Historical Time-Varying TTM EPS for Accurate 10Y P/E Ratio
+                trailing_eps = info.get('trailingEps', 0) or 0
+                avg_pe    = 15.0  # Default fallback
+                median_pe = 15.0  # Default fallback
+                try:
+                    ttm_pts = pd.Series(dtype=float)
+                    if df_fin_q is not None and not df_fin_q.empty:
+                        eps_col_q = 'Diluted EPS' if 'Diluted EPS' in df_fin_q.columns else (
+                            'Basic EPS' if 'Basic EPS' in df_fin_q.columns else None)
+                        if eps_col_q:
+                            sq_eps = pd.to_numeric(df_fin_q[eps_col_q], errors='coerce').dropna()
+                            if len(sq_eps) >= 4:
+                                ttm_q = sq_eps.rolling(4, min_periods=4).sum().dropna()
+                                if not ttm_q.empty:
+                                    q_dates = pd.PeriodIndex(ttm_q.index, freq='Q').end_time.tz_localize(None)
+                                    ttm_pts = pd.Series(ttm_q.values, index=q_dates)
+
+                    ann_pts = pd.Series(dtype=float)
+                    if df_fin_a is not None and not df_fin_a.empty:
+                        eps_col_a = 'Diluted EPS' if 'Diluted EPS' in df_fin_a.columns else (
+                            'Basic EPS' if 'Basic EPS' in df_fin_a.columns else None)
+                        if eps_col_a:
+                            sa_eps = pd.to_numeric(df_fin_a[eps_col_a], errors='coerce').dropna()
+                            if not sa_eps.empty:
+                                a_dates = pd.to_datetime([f"{int(y)}-12-31" for y in sa_eps.index])
+                                ann_pts = pd.Series(sa_eps.values, index=a_dates)
+
+                    combined_eps_pts = ttm_pts.combine_first(ann_pts).sort_index() if not ttm_pts.empty else ann_pts.sort_index()
+                    combined_eps_pts = combined_eps_pts[~combined_eps_pts.index.duplicated(keep='last')]
+
+                    if not combined_eps_pts.empty:
+                        eps_daily = combined_eps_pts.reindex(h_idx_naive.union(combined_eps_pts.index)).sort_index().ffill().bfill().reindex(h_idx_naive)
+                        # Convert statement EPS from fin_curr to trade_curr before comparing with price or TTM trailing_eps
+                        if fin_curr != trade_curr:
+                            if fx_series is not None and not fx_series.empty:
+                                h_dates_norm = pd.to_datetime(h_idx_naive).normalize()
+                                fx_daily = fx_series.reindex(h_dates_norm.union(fx_series.index)).sort_index().ffill().bfill().reindex(h_dates_norm)
+                                fx_daily = fx_daily.where(fx_daily > 0, fx_fin_to_trade)
+                                eps_daily = pd.Series(eps_daily.values * fx_daily.values, index=h_idx_naive)
+                            else:
+                                eps_daily = eps_daily * fx_fin_to_trade
+                        if trailing_eps and not pd.isna(trailing_eps) and trailing_eps != 0:
+                            eps_daily.loc[h_idx_naive > combined_eps_pts.index[-1]] = float(trailing_eps)
+                        eps_daily.index = history.index
+                    elif trailing_eps and not pd.isna(trailing_eps) and trailing_eps != 0:
+                        eps_daily = pd.Series(float(trailing_eps), index=history.index)
+                    else:
+                        eps_daily = pd.Series(dtype=float)
+
+                    if not eps_daily.empty:
+                        valid_eps_daily = eps_daily.where(eps_daily.abs() >= 0.05)
+                        history['Estimated P/E'] = (history['Close'] / valid_eps_daily).clip(-250.0, 250.0)
+                        _pe_series = history['Estimated P/E'].dropna()
+                        if not _pe_series.empty:
+                            _pe_pos = _pe_series[(_pe_series > 0) & (_pe_series <= 200)]
+                            _pe_ref = _pe_pos if not _pe_pos.empty else _pe_series
+                            avg_pe    = round(float(_pe_ref.mean()),   2)
+                            median_pe = round(float(_pe_ref.median()), 2)
+                except Exception:
+                    if trailing_eps != 0:
+                        history['Estimated P/E'] = history['Close'] / trailing_eps
+                        _pe_series = history['Estimated P/E'].dropna()
+                        if not _pe_series.empty:
+                            avg_pe    = round(float(_pe_series.mean()),   2)
+                            median_pe = round(float(_pe_series.median()), 2)
+
+                current_price = info.get('currentPrice', history['Close'].iloc[-1] if not history.empty else 0)
+
+                peg_ratio = info.get('pegRatio', None)
+                trailing_pe = info.get('trailingPE', None)
+                implied_5y_growth = None
+                if peg_ratio and trailing_pe and peg_ratio > 0:
+                    implied_5y_growth = trailing_pe / peg_ratio
+
+                growth_rate = implied_5y_growth if implied_5y_growth and implied_5y_growth > 0 else 10.0
+                discount_rate = 10.0
+
+                # Cached 9-model valuation + Economic Moat + Forensic Quality (instant 0ms on tab switches & warm reloads!)
+                valuations, moat, _cached_forensic = _cached_dashboard_analytics(
+                    ticker_input, float(avg_pe), float(growth_rate), float(discount_rate),
+                    lang=st.session_state.language
                 )
-                st.session_state._last_loaded_dash_ticker = ticker_input
-                if info:
-                    currency = info.get("_trade_currency") or info.get("currency", "USD")
-                    st.session_state.currency_symbol = currency_symbol_for(currency)
-                    st.session_state["fin_currency"] = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or currency)
-
-                if history is not None and not history.empty:
-                    # --- Precompute Valuation & Financial Metrics (True 10-Year Historical Series) ---
-                    shares_out = _get_effective_shares(info)
-                    trade_curr = _norm_currency_code(info.get("_trade_currency") or info.get("currency", "USD")) if info else "USD"
-                    fin_curr = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or trade_curr) if info else trade_curr
-                    fx_fin_to_trade, fx_series = get_fx_data(fin_curr, trade_curr)
-                    if not fx_fin_to_trade or fx_fin_to_trade <= 0:
-                        fx_fin_to_trade = (info.get("_fx_fin_to_trade") if info else None) or 1.0
-
-                    h_idx_naive = pd.to_datetime(history.index).tz_localize(None)
-
-                    # 1. Historical Split-Adjusted Share Count for 10Y Market Cap
-                    hist_shares_series = pd.Series(float(shares_out), index=history.index)
-                    try:
-                        sh_pts = pd.Series(dtype=float)
-                        if df_fin_q is not None and not df_fin_q.empty:
-                            sh_col_q = 'Diluted Average Shares' if 'Diluted Average Shares' in df_fin_q.columns else (
-                                'Basic Average Shares' if 'Basic Average Shares' in df_fin_q.columns else None)
-                            if sh_col_q:
-                                sq = pd.to_numeric(df_fin_q[sh_col_q], errors='coerce').dropna()
-                                sq = sq[sq > 0]
-                                if not sq.empty:
-                                    q_dates = pd.PeriodIndex(sq.index, freq='Q').end_time.tz_localize(None)
-                                    sh_pts = pd.Series(sq.values, index=q_dates)
-                        if sh_pts.empty and df_fin_a is not None and not df_fin_a.empty:
-                            sh_col_a = 'Diluted Average Shares' if 'Diluted Average Shares' in df_fin_a.columns else (
-                                'Basic Average Shares' if 'Basic Average Shares' in df_fin_a.columns else None)
-                            if sh_col_a:
-                                sa = pd.to_numeric(df_fin_a[sh_col_a], errors='coerce').dropna()
-                                sa = sa[sa > 0]
-                                if not sa.empty:
-                                    a_dates = pd.to_datetime([f"{int(y)}-12-31" for y in sa.index])
-                                    sh_pts = pd.Series(sa.values, index=a_dates)
-                        if not sh_pts.empty:
-                            sh_pts = sh_pts[~sh_pts.index.duplicated(keep='last')].sort_index()
-                            sh_daily = sh_pts.reindex(h_idx_naive.union(sh_pts.index)).sort_index().ffill().bfill().reindex(h_idx_naive)
-                            if shares_out > 1:
-                                sh_daily.loc[h_idx_naive > sh_pts.index[-1]] = float(shares_out)
-                            sh_daily.index = history.index
-                            hist_shares_series = sh_daily
-                    except Exception:
-                        pass
-
-                    history['Market Cap (T)'] = (history['Close'] * hist_shares_series) / 1e12
-
-                    # 2. Historical Time-Varying TTM EPS for Accurate 10Y P/E Ratio
-                    trailing_eps = info.get('trailingEps', 0) or 0
-                    avg_pe    = 15.0  # Default fallback
-                    median_pe = 15.0  # Default fallback
-                    try:
-                        ttm_pts = pd.Series(dtype=float)
-                        if df_fin_q is not None and not df_fin_q.empty:
-                            eps_col_q = 'Diluted EPS' if 'Diluted EPS' in df_fin_q.columns else (
-                                'Basic EPS' if 'Basic EPS' in df_fin_q.columns else None)
-                            if eps_col_q:
-                                sq_eps = pd.to_numeric(df_fin_q[eps_col_q], errors='coerce').dropna()
-                                if len(sq_eps) >= 4:
-                                    ttm_q = sq_eps.rolling(4, min_periods=4).sum().dropna()
-                                    if not ttm_q.empty:
-                                        q_dates = pd.PeriodIndex(ttm_q.index, freq='Q').end_time.tz_localize(None)
-                                        ttm_pts = pd.Series(ttm_q.values, index=q_dates)
-
-                        ann_pts = pd.Series(dtype=float)
-                        if df_fin_a is not None and not df_fin_a.empty:
-                            eps_col_a = 'Diluted EPS' if 'Diluted EPS' in df_fin_a.columns else (
-                                'Basic EPS' if 'Basic EPS' in df_fin_a.columns else None)
-                            if eps_col_a:
-                                sa_eps = pd.to_numeric(df_fin_a[eps_col_a], errors='coerce').dropna()
-                                if not sa_eps.empty:
-                                    a_dates = pd.to_datetime([f"{int(y)}-12-31" for y in sa_eps.index])
-                                    ann_pts = pd.Series(sa_eps.values, index=a_dates)
-
-                        combined_eps_pts = ttm_pts.combine_first(ann_pts).sort_index() if not ttm_pts.empty else ann_pts.sort_index()
-                        combined_eps_pts = combined_eps_pts[~combined_eps_pts.index.duplicated(keep='last')]
-
-                        if not combined_eps_pts.empty:
-                            eps_daily = combined_eps_pts.reindex(h_idx_naive.union(combined_eps_pts.index)).sort_index().ffill().bfill().reindex(h_idx_naive)
-                            # Convert statement EPS from fin_curr to trade_curr before comparing with price or TTM trailing_eps
-                            if fin_curr != trade_curr:
-                                if fx_series is not None and not fx_series.empty:
-                                    h_dates_norm = pd.to_datetime(h_idx_naive).normalize()
-                                    fx_daily = fx_series.reindex(h_dates_norm.union(fx_series.index)).sort_index().ffill().bfill().reindex(h_dates_norm)
-                                    fx_daily = fx_daily.where(fx_daily > 0, fx_fin_to_trade)
-                                    eps_daily = pd.Series(eps_daily.values * fx_daily.values, index=h_idx_naive)
-                                else:
-                                    eps_daily = eps_daily * fx_fin_to_trade
-                            if trailing_eps and not pd.isna(trailing_eps) and trailing_eps != 0:
-                                eps_daily.loc[h_idx_naive > combined_eps_pts.index[-1]] = float(trailing_eps)
-                            eps_daily.index = history.index
-                        elif trailing_eps and not pd.isna(trailing_eps) and trailing_eps != 0:
-                            eps_daily = pd.Series(float(trailing_eps), index=history.index)
-                        else:
-                            eps_daily = pd.Series(dtype=float)
-
-                        if not eps_daily.empty:
-                            valid_eps_daily = eps_daily.where(eps_daily.abs() >= 0.05)
-                            history['Estimated P/E'] = (history['Close'] / valid_eps_daily).clip(-250.0, 250.0)
-                            _pe_series = history['Estimated P/E'].dropna()
-                            if not _pe_series.empty:
-                                _pe_pos = _pe_series[(_pe_series > 0) & (_pe_series <= 200)]
-                                _pe_ref = _pe_pos if not _pe_pos.empty else _pe_series
-                                avg_pe    = round(float(_pe_ref.mean()),   2)
-                                median_pe = round(float(_pe_ref.median()), 2)
-                    except Exception:
-                        if trailing_eps != 0:
-                            history['Estimated P/E'] = history['Close'] / trailing_eps
-                            _pe_series = history['Estimated P/E'].dropna()
-                            if not _pe_series.empty:
-                                avg_pe    = round(float(_pe_series.mean()),   2)
-                                median_pe = round(float(_pe_series.median()), 2)
-
-                    current_price = info.get('currentPrice', history['Close'].iloc[-1] if not history.empty else 0)
-
-                    peg_ratio = info.get('pegRatio', None)
-                    trailing_pe = info.get('trailingPE', None)
-                    implied_5y_growth = None
-                    if peg_ratio and trailing_pe and peg_ratio > 0:
-                        implied_5y_growth = trailing_pe / peg_ratio
-
-                    growth_rate = implied_5y_growth if implied_5y_growth and implied_5y_growth > 0 else 10.0
-                    discount_rate = 10.0
-
-                    # Cached 9-model valuation + Economic Moat + Forensic Quality (instant 0ms on tab switches & warm reloads!)
-                    valuations, moat, _cached_forensic = _cached_dashboard_analytics(
-                        ticker_input, float(avg_pe), float(growth_rate), float(discount_rate),
-                        lang=st.session_state.language
-                    )
 
 
+                with slot_container(_dash_body, slot_container_key("mlx_dash", ticker_input)):
                     # --- 1. Company Profile Card ---
                     long_name = info.get('longName', ticker_input)
                     sector = info.get('sector', 'N/A')
@@ -8184,8 +8235,8 @@ with _app_page_slot.container():
                     st.session_state._saved_dash_tab = _active_dash_tab
                     st.markdown("<hr style='margin: 6px 0 14px 0; border-color: rgba(148,163,184,0.16);'/>", unsafe_allow_html=True)
 
-                    # Fixed Dashboard section slot: switching between ANY of the 9 sections clears old tab DOM atomically
-                    # and prefetches that section's data WHILE the skeleton is visibly displayed!
+                    # Fixed Dashboard section slot: switching between ANY of the 9 sections atomically unmounts old tab DOM
+                    # via keyed container and prefetches that section's data WHILE the skeleton is visibly displayed!
                     _dash_section_slot = st.empty()
                     _dash_sec_key = view_key("Dashboard", ticker_input, _active_dash_tab)
                     _sec_transitioned = begin_slot_transition(
@@ -8195,6 +8246,7 @@ with _app_page_slot.container():
                         _dash_tab_map[_active_dash_tab],
                         include_header=False,
                         scroll=True,
+                        scroll_slot=_scroll_slot,
                     )
                     if _sec_transitioned:
                         try:
@@ -8211,7 +8263,7 @@ with _app_page_slot.container():
                         except Exception:
                             pass
 
-                    with _dash_section_slot.container():
+                    with slot_container(_dash_section_slot, slot_container_key("mlx_sec", ticker_input, _active_dash_tab)):
                         # ==========================================
                         # TAB 1: PRICE & MARKET TREND
                         # ==========================================
@@ -8579,478 +8631,504 @@ with _app_page_slot.container():
                                             else:
                                                 df_cf = _d
 
-                            change_label = tr("qoq_change") if is_quarterly else tr("yoy_change")
-                            x_label = tr("quarter") if is_quarterly else tr("year")
-                            time_prefix = tr("timeframe_quarterly").split()[0] if is_quarterly else tr("timeframe_annual").split()[0]
+                            _t2_yr_slot = st.empty()
+                            _t2_tf_tag = "q" if is_quarterly else "a"
+                            _t2_tf_lbl = "Quarterly" if is_quarterly else "Annual"
+                            _t2_yr_key = view_key("FinStmt", ticker_input, f"{_t2_tf_tag}_{selected_years_tab2}_{int(forecast_eoy_chk)}")
+                            begin_slot_transition(
+                                _t2_yr_slot,
+                                "_rendered_t2_key",
+                                _t2_yr_key,
+                                f"{ticker_input} ({selected_years_tab2}Y {_t2_tf_lbl})",
+                                include_header=False,
+                                scroll=False,
+                            )
+                            with slot_container(_t2_yr_slot, slot_container_key("mlx_t2", ticker_input, _t2_tf_tag, selected_years_tab2, int(forecast_eoy_chk))):
+                                change_label = tr("qoq_change") if is_quarterly else tr("yoy_change")
+                                x_label = tr("quarter") if is_quarterly else tr("year")
+                                time_prefix = tr("timeframe_quarterly").split()[0] if is_quarterly else tr("timeframe_annual").split()[0]
 
-                            # ── Data coverage & ONE derived currency banner (Stage 3 P0-2) ──
-                            _single_curr_banner = format_currency_banner(_t2_ctx, lang=st.session_state.language) if _t2_ctx else ""
-                            if _single_curr_banner:
-                                st.markdown(
-                                    f'<div style="background:#162233;border:1px solid #2962ff66;border-left:4px solid #2962ff;'
-                                    f'border-radius:6px;padding:8px 14px;margin-bottom:10px;font-size:12px;color:#e2e8f0;">'
-                                    f'{_single_curr_banner}</div>',
-                                    unsafe_allow_html=True,
-                                )
-                            if df_fin is not None and not df_fin.empty:
-                                n_periods = len(df_fin)
-                                _yr_min, _yr_max = str(df_fin.index[0]), str(df_fin.index[-1])
-                                if is_quarterly:
-                                    coverage_note = (
-                                        f"Showing {n_periods} quarters ({_yr_min} – {_yr_max} | {selected_years_tab2} Years Selected)"
-                                        if st.session_state.language == "en"
-                                        else f"מציג {n_periods} רבעונים ({_yr_min} – {_yr_max} | נבחרו {selected_years_tab2} שנים אחורה)"
-                                    )
-                                else:
-                                    coverage_note = (
-                                        f"Showing {n_periods} years ({_yr_min} – {_yr_max} | {selected_years_tab2} Years Selected)"
-                                        if st.session_state.language == "en"
-                                        else f"מציג {n_periods} שנים ({_yr_min} – {_yr_max} | נבחרו {selected_years_tab2} שנים אחורה)"
-                                    )
-                                st.markdown(
-                                    f'<div style="background:#1a2035;border:1px solid #2a2e39;border-left:3px solid #2962ff;'
-                                    f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#848e9c;">'
-                                    f'📅 <strong style="color:#d1d4dc;">{coverage_note}</strong> &#x2014; '
-                                    f'{"Source: SEC EDGAR (10-K / 10-Q), Yahoo Finance & International Filings" if st.session_state.language == "en" else "מקור: SEC EDGAR (10-K / 10-Q), Yahoo Finance והשלמת דוחות בינלאומיים"}'
-                                    f'</div>',
-                                    unsafe_allow_html=True
-                                )
-                                if forecast_eoy_chk and _est_qs_list and _p_meta_t2:
-                                    _act_span = f"{_p_meta_t2['quarters'][0]}–{_p_meta_t2['quarters'][-1]}" if len(_p_meta_t2.get('quarters', [])) > 1 else _p_meta_t2['quarters'][0]
-                                    _est_span = ", ".join(_est_qs_list)
-                                    _yoy_txt = (
-                                        f" &nbsp;|&nbsp; {'צפי צמיחת הכנסות שנתית' if st.session_state.language == 'he' else 'Est. Full-Year Rev Growth'}: <strong style='color:#10b981;'>{_est_rev_yoy:+.1f}%</strong>"
-                                        if _est_rev_yoy is not None else ""
-                                    )
-                                    _fc_msg = (
-                                        f"🔮 <strong>מצב תחזית שנה מלאה ({_p_meta_t2['year']} Est.)</strong>: מבוסס על <strong>{_p_meta_t2['n_quarters']} רבעונים בפועל</strong> ({_act_span}) + <strong>חיזוי עונתי לרבעונים שנותרו</strong> ({_est_span}) לפי קצב הצמיחה השנה (YTD YoY).{_yoy_txt}"
-                                        if st.session_state.language == "he"
-                                        else f"🔮 <strong>Full-Year Forecast Mode ({_p_meta_t2['year']} Est.)</strong>: Combining <strong>{_p_meta_t2['n_quarters']} actual quarters</strong> ({_act_span}) + <strong>seasonal forecast</strong> for remaining quarter(s) ({_est_span}) using YTD YoY growth.{_yoy_txt}"
-                                    )
+                                # ── Data coverage & ONE derived currency banner (Stage 3 P0-2) ──
+                                _single_curr_banner = format_currency_banner(_t2_ctx, lang=st.session_state.language) if _t2_ctx else ""
+                                if _single_curr_banner:
                                     st.markdown(
-                                        f'<div style="background:#1c1b36;border:1px solid #6366f180;border-left:4px solid #8b5cf6;'
-                                        f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#e2e8f0;">'
-                                        f'{_fc_msg}</div>',
+                                        f'<div style="background:#162233;border:1px solid #2962ff66;border-left:4px solid #2962ff;'
+                                        f'border-radius:6px;padding:8px 14px;margin-bottom:10px;font-size:12px;color:#e2e8f0;">'
+                                        f'{_single_curr_banner}</div>',
+                                        unsafe_allow_html=True,
+                                    )
+                                if df_fin is not None and not df_fin.empty:
+                                    n_periods = len(df_fin)
+                                    _yr_min, _yr_max = str(df_fin.index[0]), str(df_fin.index[-1])
+                                    if is_quarterly:
+                                        coverage_note = (
+                                            f"Showing {n_periods} quarters ({_yr_min} – {_yr_max} | {selected_years_tab2} Years Selected)"
+                                            if st.session_state.language == "en"
+                                            else f"מציג {n_periods} רבעונים ({_yr_min} – {_yr_max} | נבחרו {selected_years_tab2} שנים אחורה)"
+                                        )
+                                    else:
+                                        coverage_note = (
+                                            f"Showing {n_periods} years ({_yr_min} – {_yr_max} | {selected_years_tab2} Years Selected)"
+                                            if st.session_state.language == "en"
+                                            else f"מציג {n_periods} שנים ({_yr_min} – {_yr_max} | נבחרו {selected_years_tab2} שנים אחורה)"
+                                        )
+                                    st.markdown(
+                                        f'<div style="background:#1a2035;border:1px solid #2a2e39;border-left:3px solid #2962ff;'
+                                        f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#848e9c;">'
+                                        f'📅 <strong style="color:#d1d4dc;">{coverage_note}</strong> &#x2014; '
+                                        f'{"Source: SEC EDGAR (10-K / 10-Q), Yahoo Finance & International Filings" if st.session_state.language == "en" else "מקור: SEC EDGAR (10-K / 10-Q), Yahoo Finance והשלמת דוחות בינלאומיים"}'
+                                        f'</div>',
                                         unsafe_allow_html=True
                                     )
-                                elif _p_ytd_label and _p_meta_t2:
-                                    _q_span = f"{_p_meta_t2['quarters'][0]}–{_p_meta_t2['quarters'][-1]}" if len(_p_meta_t2.get('quarters', [])) > 1 else _p_meta_t2['quarters'][0]
-                                    _ytd_msg = (
-                                        f"📌 <strong>{_p_ytd_label}</strong>: שנת {_p_meta_t2['year']} טרם הסתיימה — מוצגת סכימה מצטברת של <strong>{_p_meta_t2['n_quarters']} רבעונים</strong> שדווחו עד כה ({_q_span}). נתוני מאזן משקפים את הרבעון האחרון שדווח."
-                                        if st.session_state.language == "he"
-                                        else f"📌 <strong>{_p_ytd_label}</strong>: {_p_meta_t2['year']} is still in progress — showing cumulative sum of <strong>{_p_meta_t2['n_quarters']} reported quarters</strong> so far ({_q_span}). Balance sheet reflects the latest reported quarter."
-                                    )
-                                    st.markdown(
-                                        f'<div style="background:#1f2437;border:1px solid #2a2e39;border-left:3px solid #f0b90b;'
-                                        f'border-radius:6px;padding:7px 14px;margin-bottom:12px;font-size:12px;color:#d1d4dc;">'
-                                        f'{_ytd_msg}</div>',
-                                        unsafe_allow_html=True
-                                    )
-
-                            if df_fin is not None and not df_fin.empty:
-                                earnings_choice = st.radio(
-                                    tr("select_earnings_metric"),
-                                    ("Net Income (Bottom Line)", "Operating Income / EBIT"),
-                                    horizontal=True,
-                                    key="earnings_metric_choice"
-                                )
-                                # Translate option for logic/display
-                                earnings_choice_translated = tr("net_income_bottom_line") if earnings_choice == "Net Income (Bottom Line)" else tr("operating_income_ebit")
-
-                                col_f1, col_f2 = st.columns(2)
-
-                                rev_col = 'Total Revenue' if 'Total Revenue' in df_fin.columns else 'Operating Revenue'
-                                if rev_col in df_fin.columns:
-                                    rev_title = tr("quarterly_revenue") if is_quarterly else tr("annual_revenue")
-                                    fig_rev = create_combo_chart(df_fin, rev_col, rev_title, "#2ca02c",
-                                                                 change_label, x_label)
-                                    if fig_rev:
-                                        col_f1.plotly_chart(fig_rev, use_container_width=True)
-
-                                # ── Gross Profit chart ─────────────────────────────
-                                gross_col = 'Gross Profit' if 'Gross Profit' in df_fin.columns else None
-                                if gross_col:
-                                    gp_title = ("Quarterly Gross Profit" if is_quarterly else "Annual Gross Profit") if st.session_state.language == "en" else ("רווח גולמי רבעוני" if is_quarterly else "רווח גולמי שנתי")
-                                    fig_gp = create_combo_chart(df_fin, gross_col, gp_title, "#00b09b",
-                                                                 change_label, x_label)
-                                    if fig_gp:
-                                        col_f2.plotly_chart(fig_gp, use_container_width=True)
-                                else:
-                                    # Fall back: show earnings chart in col_f2
-                                    pass
-
-                                earn_target_col = None
-                                if earnings_choice == "Net Income (Bottom Line)":
-                                    earn_target_col = 'Net Income' if 'Net Income' in df_fin.columns else None
-                                else:
-                                    if 'Operating Income' in df_fin.columns:
-                                        earn_target_col = 'Operating Income'
-                                    elif 'EBIT' in df_fin.columns:
-                                        earn_target_col = 'EBIT'
-
-                                col_f3, col_f4 = st.columns(2)
-                                if earn_target_col and earn_target_col in df_fin.columns:
-                                    earn_title = (tr("quarterly_earnings") if is_quarterly else tr("annual_earnings")).format(metric=earnings_choice_translated)
-                                    fig_net = create_combo_chart(df_fin, earn_target_col,
-                                                                 earn_title, "#1f77b4",
-                                                                 change_label, x_label)
-                                    if fig_net:
-                                        col_f3.plotly_chart(fig_net, use_container_width=True)
-                                else:
-                                    col_f3.warning(
-                                        tr("data_unavailable").format(metric=earnings_choice_translated, timeframe=time_prefix))
-
-                                # ── Cost of Revenue chart ──────────────────────────
-                                cor_col = 'Cost Of Revenue' if 'Cost Of Revenue' in df_fin.columns else (
-                                    'Cost of Revenue' if 'Cost of Revenue' in df_fin.columns else None)
-                                if cor_col:
-                                    cor_title = ("Cost of Revenue" if st.session_state.language == "en" else "עלות ההכנסות") + (" (Quarterly)" if is_quarterly else " (Annual)")
-                                    fig_cor = create_combo_chart(df_fin, cor_col, cor_title, "#ff7043",
-                                                                 change_label, x_label)
-                                    if fig_cor:
-                                        col_f4.plotly_chart(fig_cor, use_container_width=True)
-
-                                # ── FEATURE 1: INTERACTIVE SANKEY INCOME STATEMENT (APP ECONOMY INSIGHTS STYLE) ──
-                                st.markdown("---")
-                                _is_he_t2 = (st.session_state.language == "he")
-                                st.subheader(
-                                    "🌊 תרשים זרימת הכנסות ורווחים (Sankey Income Statement)"
-                                    if _is_he_t2
-                                    else "🌊 Interactive Sankey Income Statement (Revenue → Net Income Flow)"
-                                )
-                                _sankey_periods = list(df_fin.index)[::-1]
-                                if _sankey_periods:
-                                    _sk_col1, _ = st.columns([1.4, 3])
-                                    _sel_sk_p = _sk_col1.selectbox(
-                                        "בחר תקופה לתרשים הזרימה (10 שנים / YTD):" if _is_he_t2 else "Select Period for Sankey Flow (10Y / YTD):",
-                                        options=_sankey_periods,
-                                        index=0,
-                                        key=f"sankey_period_{ticker_input}_{'q' if is_quarterly else 'a'}",
-                                    )
-                                    fig_sankey = create_sankey_income_statement(
-                                        df_fin, _sel_sk_p, ticker_symbol=ticker_input, currency_sym=_tab2_display_sym, lang=st.session_state.language
-                                    )
-                                    if fig_sankey:
-                                        st.plotly_chart(fig_sankey, use_container_width=True)
-                                    else:
-                                        _sk_warn = st.session_state.pop("_sankey_sanity_warning", None)
-                                        render_empty_state(
-                                            "Sankey Income Statement" if not _is_he_t2 else "תרשים זרימה (Sankey)",
-                                            _sk_warn or ("Revenue / profit line items are incomplete for this period." if not _is_he_t2 else "רכיבי הכנסות/רווח חסרים לתקופה זו."),
-                                            lang=st.session_state.language,
+                                    if forecast_eoy_chk and _est_qs_list and _p_meta_t2:
+                                        _act_span = f"{_p_meta_t2['quarters'][0]}–{_p_meta_t2['quarters'][-1]}" if len(_p_meta_t2.get('quarters', [])) > 1 else _p_meta_t2['quarters'][0]
+                                        _est_span = ", ".join(_est_qs_list)
+                                        _yoy_txt = (
+                                            f" &nbsp;|&nbsp; {'צפי צמיחת הכנסות שנתית' if st.session_state.language == 'he' else 'Est. Full-Year Rev Growth'}: <strong style='color:#10b981;'>{_est_rev_yoy:+.1f}%</strong>"
+                                            if _est_rev_yoy is not None else ""
                                         )
-
-                                st.markdown("---")
-                                # --- Margin Charts (Gross + Net/Op side by side) ---
-                                col_mg1, col_mg2 = st.columns(2)
-
-                                # Gross Margin % (derive GP = Revenue - COGS for any period where GP is missing so range aligns with 2026!)
-                                _cor_col_gm = 'Cost Of Revenue' if 'Cost Of Revenue' in df_fin.columns else (
-                                    'Cost of Revenue' if 'Cost of Revenue' in df_fin.columns else None
-                                )
-                                if rev_col and rev_col in df_fin.columns and (gross_col or _cor_col_gm):
-                                    gm_df = pd.DataFrame(index=df_fin.index)
-                                    gm_df[rev_col] = pd.to_numeric(df_fin[rev_col], errors="coerce")
-                                    if gross_col and gross_col in df_fin.columns:
-                                        gm_df["_gp"] = pd.to_numeric(df_fin[gross_col], errors="coerce")
-                                    else:
-                                        gm_df["_gp"] = np.nan
-                                    if _cor_col_gm and _cor_col_gm in df_fin.columns:
-                                        _cor_s = pd.to_numeric(df_fin[_cor_col_gm], errors="coerce").abs()
-                                        gm_df["_gp"] = gm_df["_gp"].fillna(gm_df[rev_col] - _cor_s)
-                                    gm_df = gm_df.dropna()
-                                    gm_df = gm_df[gm_df[rev_col] != 0]
-                                    if not gm_df.empty:
-                                        gm_df['Gross Margin (%)'] = (gm_df['_gp'] / gm_df[rev_col]) * 100
-                                        gm_x = [str(idx) for idx in gm_df.index]
-                                        fig_gm = go.Figure()
-                                        fig_gm.add_trace(go.Scatter(
-                                            x=gm_x,
-                                            y=gm_df['Gross Margin (%)'],
-                                            mode='lines+markers+text',
-                                            name='Gross Margin %',
-                                            text=gm_df['Gross Margin (%)'].round(1).astype(str) + '%',
-                                            textposition='top center',
-                                            line=dict(color='#00b09b', width=3),
-                                            marker=dict(size=8, color='#00b09b'),
-                                            fill='tozeroy',
-                                            fillcolor='rgba(0,176,155,0.1)',
-                                            cliponaxis=False
-                                        ))
-                                        x_pad = 0.5
-                                        fig_gm.update_layout(
-                                            title=f"<b>{'Gross Margin %' if st.session_state.language == 'en' else 'מרווח גולמי %'} ({time_prefix})</b>",
-                                            xaxis=dict(title=x_label, type='category', categoryorder='array', categoryarray=gm_x, range=[-x_pad, len(gm_df) - 1 + x_pad]),
-                                            yaxis=dict(title='%', ticksuffix='%'),
-                                            hovermode="x unified", margin=dict(t=40, b=20)
-                                        )
-                                        fig_gm = apply_tradingview_plotly_style(fig_gm)
-                                        col_mg1.plotly_chart(fig_gm, use_container_width=True)
-                                        if str(gm_df.index[-1]) != str(df_fin.index[-1]):
-                                            col_mg1.caption(
-                                                f"ℹ️ Gross Margin ends at {gm_df.index[-1]} ({df_fin.index[-1]} Cost of Revenue not yet reported separately)."
-                                                if st.session_state.language == "en"
-                                                else f"ℹ️ מרווח גולמי מסתיים ב-{gm_df.index[-1]} (עלות ההכנסות ל-{df_fin.index[-1]} טרם דווחה בנפרד)."
-                                            )
-
-                                # Net / Operating Profit Margin %
-                                if rev_col and earn_target_col and rev_col in df_fin.columns and earn_target_col in df_fin.columns:
-                                    margin_df = df_fin[[rev_col, earn_target_col]].copy().dropna()
-                                    margin_df = margin_df[margin_df[rev_col] != 0]
-                                    if not margin_df.empty:
-                                        margin_df['Margin (%)'] = (margin_df[earn_target_col] / margin_df[rev_col]) * 100
-                                        mg_x = [str(idx) for idx in margin_df.index]
-                                        fig_margin = go.Figure()
-                                        fig_margin.add_trace(go.Scatter(
-                                            x=mg_x,
-                                            y=margin_df['Margin (%)'],
-                                            mode='lines+markers+text',
-                                            name=tr("profit_margin"),
-                                            text=margin_df['Margin (%)'].round(2).astype(str) + '%',
-                                            textposition='top center',
-                                            line=dict(color='#d62728', width=3),
-                                            marker=dict(size=8, color='#d62728'),
-                                            fill='tozeroy',
-                                            fillcolor='rgba(214, 39, 40, 0.1)',
-                                            cliponaxis=False
-                                        ))
-                                        x_padding = 0.5
-                                        x_max_index = len(margin_df) - 1
-                                        fig_margin.update_layout(
-                                            title=f"<b>{tr('profit_margin')} ({time_prefix})</b> ({earnings_choice_translated} / {tr('revenue')})",
-                                            xaxis=dict(title=x_label, type='category', categoryorder='array', categoryarray=mg_x, range=[-x_padding, x_max_index + x_padding]),
-                                            yaxis=dict(title=tr("percentage"), ticksuffix='%'),
-                                            hovermode="x unified", margin=dict(t=40, b=20)
-                                        )
-                                        fig_margin = apply_tradingview_plotly_style(fig_margin)
-                                        col_mg2.plotly_chart(fig_margin, use_container_width=True)
-
-                            else:
-                                st.warning(tr("income_statement_unavailable").format(timeframe=time_prefix))
-
-                            st.markdown("---")
-                            st.subheader(tr("eps_title"))
-
-                            eps_col = 'Diluted EPS' if 'Diluted EPS' in df_fin.columns else (
-                                'Basic EPS' if 'Basic EPS' in df_fin.columns else None)
-
-                            if eps_col and not df_fin[eps_col].dropna().empty:
-                                eps_col_translated = tr("diluted_eps") if eps_col == 'Diluted EPS' else tr("basic_eps")
-                                eps_title = (tr("quarterly_eps") if is_quarterly else tr("annual_eps")).format(metric=eps_col_translated)
-                                fig_eps = create_combo_chart(
-                                    df_fin,
-                                    eps_col,
-                                    eps_title,
-                                    "#FF9F36",
-                                    change_label,
-                                    x_label,
-                                    value_label=tr("eps_usd"),
-                                    y_title=tr("usd_sign"),
-                                    divisor=1.0
-                                )
-                                if fig_eps:
-                                    st.plotly_chart(fig_eps, use_container_width=True)
-                            else:
-                                st.info(tr("eps_unavailable").format(timeframe=time_prefix))
-
-                            st.markdown("---")
-                            st.subheader(tr("share_count_title"))
-
-                            share_col = 'Diluted Average Shares' if 'Diluted Average Shares' in df_fin.columns else (
-                                'Basic Average Shares' if 'Basic Average Shares' in df_fin.columns else None)
-
-                            if share_col and not df_fin[share_col].dropna().empty:
-                                shares_title = tr("quarterly_shares_outstanding") if is_quarterly else tr("annual_shares_outstanding")
-                                fig_shares = create_combo_chart(
-                                    df_fin,
-                                    share_col,
-                                    shares_title,
-                                    "#E377C2",
-                                    change_label,
-                                    x_label,
-                                    value_label=tr("shares_billions"),
-                                    y_title=tr("billions")
-                                )
-                                if fig_shares:
-                                    st.plotly_chart(fig_shares, use_container_width=True)
-
-                                historical_shares = df_fin[share_col].dropna()
-                                if len(historical_shares) > 1:
-                                    latest_shares = float(historical_shares.iloc[-1])
-                                    oldest_shares = float(historical_shares.iloc[0])
-                                    _step_pcts = (historical_shares.pct_change().dropna() * 100.0)
-                                    _, _sh_step_filt = _filter_series_sanity(_step_pcts, "shares_change_pct", context=f"{ticker_input}:shares")
-                                    _cum_pct = ((latest_shares - oldest_shares) / oldest_shares * 100.0) if oldest_shares > 0 else None
-                                    _cum_ok, _cum_reason = _sanity_check("shares_total_change_pct", _cum_pct, context=f"{ticker_input}:shares_cum")
-                                    if _sh_step_filt > 0 or _cum_ok is None:
-                                        st.info(
-                                            "ℹ️ נתוני כמות המניות ההיסטוריים כוללים קפיצת יחידות/פיצול/ADR חשודה — התראת דילול/רכישה עצמית מצטברת סוננה (N/A — suspected data error)."
+                                        _fc_msg = (
+                                            f"🔮 <strong>מצב תחזית שנה מלאה ({_p_meta_t2['year']} Est.)</strong>: מבוסס על <strong>{_p_meta_t2['n_quarters']} רבעונים בפועל</strong> ({_act_span}) + <strong>חיזוי עונתי לרבעונים שנותרו</strong> ({_est_span}) לפי קצב הצמיחה השנה (YTD YoY).{_yoy_txt}"
                                             if st.session_state.language == "he"
-                                            else "ℹ️ Share count history contains a suspected unit/split/ADR-scale anomaly — cumulative buyback/dilution alert suppressed (N/A — suspected data error)."
+                                            else f"🔮 <strong>Full-Year Forecast Mode ({_p_meta_t2['year']} Est.)</strong>: Combining <strong>{_p_meta_t2['n_quarters']} actual quarters</strong> ({_act_span}) + <strong>seasonal forecast</strong> for remaining quarter(s) ({_est_span}) using YTD YoY growth.{_yoy_txt}"
                                         )
-                                    elif latest_shares < oldest_shares:
-                                        st.success(
-                                            tr("buyback_alert").format(pct=((oldest_shares - latest_shares) / oldest_shares) * 100))
-                                    elif latest_shares > oldest_shares:
-                                        st.warning(
-                                            tr("dilution_alert").format(pct=((latest_shares - oldest_shares) / oldest_shares) * 100))
-                            else:
-                                st.info(tr("share_count_unavailable").format(timeframe=time_prefix))
-
-                            st.markdown("---")
-
-                            st.subheader(tr("cash_flow_metrics"))
-                            if df_cf is not None and not df_cf.empty:
-                                col_cf1, col_cf2 = st.columns(2)
-
-                                fcf_col = 'Free Cash Flow'
-                                if fcf_col in df_cf.columns:
-                                    fcf_title = tr("quarterly_fcf") if is_quarterly else tr("annual_fcf")
-                                    fig_fcf = create_combo_chart(df_cf, fcf_col, fcf_title,
-                                                                 "#00CC96", change_label, x_label)
-                                    if fig_fcf:
-                                        col_cf1.plotly_chart(fig_fcf, use_container_width=True)
-
-                                ocf_col = 'Operating Cash Flow'
-                                if ocf_col in df_cf.columns:
-                                    ocf_title = tr("quarterly_ocf") if is_quarterly else tr("annual_ocf")
-                                    fig_ocf = create_combo_chart(df_cf, ocf_col, ocf_title,
-                                                                 "#AB63FA", change_label, x_label)
-                                    if fig_ocf:
-                                        col_cf2.plotly_chart(fig_ocf, use_container_width=True)
-                            else:
-                                st.warning(tr("cash_flow_unavailable").format(timeframe=time_prefix))
-
-                            st.markdown("---")
-                            st.subheader(tr("balance_sheet_metrics"))
-                            if df_bs is not None and not df_bs.empty:
-                                col_b1, col_b2 = st.columns(2)
-                                if 'Total Assets' in df_bs.columns:
-                                    fig_assets = create_combo_chart(df_bs, 'Total Assets', f"{time_prefix} - {tr('total_assets')}", "#9467bd",
-                                                                    change_label, x_label)
-                                    if fig_assets:
-                                        col_b1.plotly_chart(fig_assets, use_container_width=True)
-
-                                liab_col = 'Total Liabilities Net Minority Interest' if 'Total Liabilities Net Minority Interest' in df_bs.columns else 'Total Liabilities'
-                                if liab_col in df_bs.columns:
-                                    fig_liab = create_combo_chart(df_bs, liab_col, f"{time_prefix} - {tr('total_liabilities')}", "#d62728", change_label,
-                                                                  x_label)
-                                    if fig_liab:
-                                        col_b2.plotly_chart(fig_liab, use_container_width=True)
-
-                                col_b3, col_b4 = st.columns(2)
-                                if 'Total Debt' in df_bs.columns:
-                                    fig_debt = create_combo_chart(df_bs, 'Total Debt', f"{time_prefix} - {tr('total_debt')}", "#8c564b", change_label,
-                                                                  x_label)
-                                    if fig_debt:
-                                        col_b3.plotly_chart(fig_debt, use_container_width=True)
-
-                                cash_col = 'Cash And Cash Equivalents'
-                                if cash_col in df_bs.columns:
-                                    fig_cash = create_combo_chart(df_bs, cash_col, f"{time_prefix} - {tr('cash_on_hand')}", "#17becf", change_label,
-                                                                  x_label)
-                                    if fig_cash:
-                                        col_b4.plotly_chart(fig_cash, use_container_width=True)
-
-                                # --- NEW: Leverage Ratios (Liabilities & Debt vs Assets) ---
-                                st.markdown("---")
-                                st.subheader(tr("asset_financing_leverage"))
-
-                                assets_col = 'Total Assets'
-                                debt_col = 'Total Debt'
-
-                                if assets_col in df_bs.columns:
-                                    lev_df = pd.DataFrame(index=df_bs.index)
-                                    lev_x = [str(idx) for idx in lev_df.index]
-                                    has_lev_data = False
-                                    fig_lev = go.Figure()
-
-                                    if liab_col in df_bs.columns:
-                                        lev_df['Liabilities to Assets (%)'] = (df_bs[liab_col] / df_bs[assets_col]) * 100
-                                        fig_lev.add_trace(go.Scatter(
-                                            x=lev_x,
-                                            y=lev_df['Liabilities to Assets (%)'],
-                                            mode='lines+markers+text',
-                                            name=tr("total_liab_assets"),
-                                            text=lev_df['Liabilities to Assets (%)'].round(1).astype(str) + '%',
-                                            textposition='top center',
-                                            line=dict(color='#d62728', width=3),
-                                            marker=dict(size=8),
-                                            cliponaxis=False
-                                        ))
-                                        has_lev_data = True
-
-                                    if debt_col in df_bs.columns:
-                                        lev_df['Debt to Assets (%)'] = (df_bs[debt_col] / df_bs[assets_col]) * 100
-                                        fig_lev.add_trace(go.Scatter(
-                                            x=lev_x,
-                                            y=lev_df['Debt to Assets (%)'],
-                                            mode='lines+markers+text',
-                                            name=tr("total_debt_assets"),
-                                            text=lev_df['Debt to Assets (%)'].round(1).astype(str) + '%',
-                                            textposition='bottom center',
-                                            line=dict(color='#8c564b', width=3, dash='dash'),
-                                            marker=dict(size=8),
-                                            cliponaxis=False
-                                        ))
-                                        has_lev_data = True
-
-                                    if has_lev_data:
-                                        x_padding = 0.5
-                                        x_max_index = len(lev_df) - 1
-
-                                        fig_lev.update_layout(
-                                            title=f"<b>{tr('leverage_ratios_title')} ({time_prefix})</b>",
-                                            xaxis=dict(
-                                                title=x_label,
-                                                type='category',
-                                                categoryorder='array',
-                                                categoryarray=lev_x,
-                                                range=[-x_padding, x_max_index + x_padding]
-                                            ),
-                                            yaxis=dict(title=tr("percentage"), ticksuffix='%'),
-                                            hovermode="x unified",
-                                            margin=dict(t=40, b=20),
-                                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                                        st.markdown(
+                                            f'<div style="background:#1c1b36;border:1px solid #6366f180;border-left:4px solid #8b5cf6;'
+                                            f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#e2e8f0;">'
+                                            f'{_fc_msg}</div>',
+                                            unsafe_allow_html=True
                                         )
-                                        st.plotly_chart(fig_lev, use_container_width=True)
+                                    elif _p_ytd_label and _p_meta_t2:
+                                        _q_span = f"{_p_meta_t2['quarters'][0]}–{_p_meta_t2['quarters'][-1]}" if len(_p_meta_t2.get('quarters', [])) > 1 else _p_meta_t2['quarters'][0]
+                                        _ytd_msg = (
+                                            f"📌 <strong>{_p_ytd_label}</strong>: שנת {_p_meta_t2['year']} טרם הסתיימה — מוצגת סכימה מצטברת של <strong>{_p_meta_t2['n_quarters']} רבעונים</strong> שדווחו עד כה ({_q_span}). נתוני מאזן משקפים את הרבעון האחרון שדווח."
+                                            if st.session_state.language == "he"
+                                            else f"📌 <strong>{_p_ytd_label}</strong>: {_p_meta_t2['year']} is still in progress — showing cumulative sum of <strong>{_p_meta_t2['n_quarters']} reported quarters</strong> so far ({_q_span}). Balance sheet reflects the latest reported quarter."
+                                        )
+                                        st.markdown(
+                                            f'<div style="background:#1f2437;border:1px solid #2a2e39;border-left:3px solid #f0b90b;'
+                                            f'border-radius:6px;padding:7px 14px;margin-bottom:12px;font-size:12px;color:#d1d4dc;">'
+                                            f'{_ytd_msg}</div>',
+                                            unsafe_allow_html=True
+                                        )
+
+                                if df_fin is not None and not df_fin.empty:
+                                    earnings_choice = st.radio(
+                                        tr("select_earnings_metric"),
+                                        ("Net Income (Bottom Line)", "Operating Income / EBIT"),
+                                        horizontal=True,
+                                        key="earnings_metric_choice"
+                                    )
+                                    # Translate option for logic/display
+                                    earnings_choice_translated = tr("net_income_bottom_line") if earnings_choice == "Net Income (Bottom Line)" else tr("operating_income_ebit")
+
+                                    col_f1, col_f2 = st.columns(2)
+
+                                    rev_col = 'Total Revenue' if 'Total Revenue' in df_fin.columns else 'Operating Revenue'
+                                    if rev_col in df_fin.columns:
+                                        rev_title = tr("quarterly_revenue") if is_quarterly else tr("annual_revenue")
+                                        fig_rev = create_combo_chart(df_fin, rev_col, rev_title, "#2ca02c",
+                                                                     change_label, x_label)
+                                        if fig_rev:
+                                            col_f1.plotly_chart(fig_rev, use_container_width=True)
+
+                                    # ── Gross Profit chart ─────────────────────────────
+                                    gross_col = 'Gross Profit' if 'Gross Profit' in df_fin.columns else None
+                                    if gross_col:
+                                        gp_title = ("Quarterly Gross Profit" if is_quarterly else "Annual Gross Profit") if st.session_state.language == "en" else ("רווח גולמי רבעוני" if is_quarterly else "רווח גולמי שנתי")
+                                        fig_gp = create_combo_chart(df_fin, gross_col, gp_title, "#00b09b",
+                                                                     change_label, x_label)
+                                        if fig_gp:
+                                            col_f2.plotly_chart(fig_gp, use_container_width=True)
                                     else:
-                                        st.info(tr("leverage_data_incomplete").format(timeframe=time_prefix))
+                                        # Fall back: show earnings chart in col_f2
+                                        pass
 
-                            else:
-                                st.warning(tr("balance_sheet_unavailable").format(timeframe=time_prefix))
+                                    earn_target_col = None
+                                    if earnings_choice == "Net Income (Bottom Line)":
+                                        earn_target_col = 'Net Income' if 'Net Income' in df_fin.columns else None
+                                    else:
+                                        if 'Operating Income' in df_fin.columns:
+                                            earn_target_col = 'Operating Income'
+                                        elif 'EBIT' in df_fin.columns:
+                                            earn_target_col = 'EBIT'
 
-                            st.markdown("---")
-                            st.write(f"### {get_label('Export Financial Data')}")
-                            col_export1, col_export2, col_export3 = st.columns(3)
+                                    col_f3, col_f4 = st.columns(2)
+                                    if earn_target_col and earn_target_col in df_fin.columns:
+                                        earn_title = (tr("quarterly_earnings") if is_quarterly else tr("annual_earnings")).format(metric=earnings_choice_translated)
+                                        fig_net = create_combo_chart(df_fin, earn_target_col,
+                                                                     earn_title, "#1f77b4",
+                                                                     change_label, x_label)
+                                        if fig_net:
+                                            col_f3.plotly_chart(fig_net, use_container_width=True)
+                                    else:
+                                        col_f3.warning(
+                                            tr("data_unavailable").format(metric=earnings_choice_translated, timeframe=time_prefix))
+
+                                    # ── Cost of Revenue chart ──────────────────────────
+                                    cor_col = 'Cost Of Revenue' if 'Cost Of Revenue' in df_fin.columns else (
+                                        'Cost of Revenue' if 'Cost of Revenue' in df_fin.columns else None)
+                                    if cor_col:
+                                        cor_title = ("Cost of Revenue" if st.session_state.language == "en" else "עלות ההכנסות") + (" (Quarterly)" if is_quarterly else " (Annual)")
+                                        fig_cor = create_combo_chart(df_fin, cor_col, cor_title, "#ff7043",
+                                                                     change_label, x_label)
+                                        if fig_cor:
+                                            col_f4.plotly_chart(fig_cor, use_container_width=True)
+
+                                    # ── FEATURE 1: INTERACTIVE SANKEY INCOME STATEMENT (APP ECONOMY INSIGHTS STYLE) ──
+                                    st.markdown("---")
+                                    _is_he_t2 = (st.session_state.language == "he")
+                                    st.subheader(
+                                        "🌊 תרשים זרימת הכנסות ורווחים (Sankey Income Statement)"
+                                        if _is_he_t2
+                                        else "🌊 Interactive Sankey Income Statement (Revenue → Net Income Flow)"
+                                    )
+                                    _sankey_periods = list(df_fin.index)[::-1]
+                                    if _sankey_periods:
+                                        _sk_col1, _ = st.columns([1.4, 3])
+                                        _sel_sk_p = _sk_col1.selectbox(
+                                            "בחר תקופה לתרשים הזרימה (10 שנים / YTD):" if _is_he_t2 else "Select Period for Sankey Flow (10Y / YTD):",
+                                            options=_sankey_periods,
+                                            index=0,
+                                            key=f"sankey_period_{ticker_input}_{'q' if is_quarterly else 'a'}",
+                                        )
+                                        _sankey_slot = st.empty()
+                                        _sk_key = view_key("Sankey", ticker_input, f"{'q' if is_quarterly else 'a'}_{_sel_sk_p}")
+                                        begin_slot_transition(
+                                            _sankey_slot,
+                                            "_rendered_sankey_key",
+                                            _sk_key,
+                                            f"{ticker_input} Sankey ({_sel_sk_p})",
+                                            include_header=False,
+                                            scroll=False,
+                                        )
+                                        fig_sankey = create_sankey_income_statement(
+                                            df_fin, _sel_sk_p, ticker_symbol=ticker_input, currency_sym=_tab2_display_sym, lang=st.session_state.language
+                                        )
+                                        with slot_container(_sankey_slot, slot_container_key("mlx_sk", ticker_input, "q" if is_quarterly else "a", _sel_sk_p)):
+                                            if fig_sankey:
+                                                st.plotly_chart(fig_sankey, use_container_width=True)
+                                            else:
+                                                _sk_warn = st.session_state.pop("_sankey_sanity_warning", None)
+                                                render_empty_state(
+                                                    "Sankey Income Statement" if not _is_he_t2 else "תרשים זרימה (Sankey)",
+                                                    _sk_warn or ("Revenue / profit line items are incomplete for this period." if not _is_he_t2 else "רכיבי הכנסות/רווח חסרים לתקופה זו."),
+                                                    lang=st.session_state.language,
+                                                )
+                                        commit_slot_key("_rendered_sankey_key", _sk_key)
+
+                                    st.markdown("---")
+                                    # --- Margin Charts (Gross + Net/Op side by side) ---
+                                    col_mg1, col_mg2 = st.columns(2)
+
+                                    # Gross Margin % (derive GP = Revenue - COGS for any period where GP is missing so range aligns with 2026!)
+                                    _cor_col_gm = 'Cost Of Revenue' if 'Cost Of Revenue' in df_fin.columns else (
+                                        'Cost of Revenue' if 'Cost of Revenue' in df_fin.columns else None
+                                    )
+                                    if rev_col and rev_col in df_fin.columns and (gross_col or _cor_col_gm):
+                                        gm_df = pd.DataFrame(index=df_fin.index)
+                                        gm_df[rev_col] = pd.to_numeric(df_fin[rev_col], errors="coerce")
+                                        if gross_col and gross_col in df_fin.columns:
+                                            gm_df["_gp"] = pd.to_numeric(df_fin[gross_col], errors="coerce")
+                                        else:
+                                            gm_df["_gp"] = np.nan
+                                        if _cor_col_gm and _cor_col_gm in df_fin.columns:
+                                            _cor_s = pd.to_numeric(df_fin[_cor_col_gm], errors="coerce").abs()
+                                            gm_df["_gp"] = gm_df["_gp"].fillna(gm_df[rev_col] - _cor_s)
+                                        gm_df = gm_df.dropna()
+                                        gm_df = gm_df[gm_df[rev_col] != 0]
+                                        if not gm_df.empty:
+                                            gm_df['Gross Margin (%)'] = (gm_df['_gp'] / gm_df[rev_col]) * 100
+                                            gm_x = [str(idx) for idx in gm_df.index]
+                                            fig_gm = go.Figure()
+                                            fig_gm.add_trace(go.Scatter(
+                                                x=gm_x,
+                                                y=gm_df['Gross Margin (%)'],
+                                                mode='lines+markers+text',
+                                                name='Gross Margin %',
+                                                text=gm_df['Gross Margin (%)'].round(1).astype(str) + '%',
+                                                textposition='top center',
+                                                line=dict(color='#00b09b', width=3),
+                                                marker=dict(size=8, color='#00b09b'),
+                                                fill='tozeroy',
+                                                fillcolor='rgba(0,176,155,0.1)',
+                                                cliponaxis=False
+                                            ))
+                                            x_pad = 0.5
+                                            fig_gm.update_layout(
+                                                title=f"<b>{'Gross Margin %' if st.session_state.language == 'en' else 'מרווח גולמי %'} ({time_prefix})</b>",
+                                                xaxis=dict(title=x_label, type='category', categoryorder='array', categoryarray=gm_x, range=[-x_pad, len(gm_df) - 1 + x_pad]),
+                                                yaxis=dict(title='%', ticksuffix='%'),
+                                                hovermode="x unified", margin=dict(t=40, b=20)
+                                            )
+                                            fig_gm = apply_tradingview_plotly_style(fig_gm)
+                                            col_mg1.plotly_chart(fig_gm, use_container_width=True)
+                                            if str(gm_df.index[-1]) != str(df_fin.index[-1]):
+                                                col_mg1.caption(
+                                                    f"ℹ️ Gross Margin ends at {gm_df.index[-1]} ({df_fin.index[-1]} Cost of Revenue not yet reported separately)."
+                                                    if st.session_state.language == "en"
+                                                    else f"ℹ️ מרווח גולמי מסתיים ב-{gm_df.index[-1]} (עלות ההכנסות ל-{df_fin.index[-1]} טרם דווחה בנפרד)."
+                                                )
+
+                                    # Net / Operating Profit Margin %
+                                    if rev_col and earn_target_col and rev_col in df_fin.columns and earn_target_col in df_fin.columns:
+                                        margin_df = df_fin[[rev_col, earn_target_col]].copy().dropna()
+                                        margin_df = margin_df[margin_df[rev_col] != 0]
+                                        if not margin_df.empty:
+                                            margin_df['Margin (%)'] = (margin_df[earn_target_col] / margin_df[rev_col]) * 100
+                                            mg_x = [str(idx) for idx in margin_df.index]
+                                            fig_margin = go.Figure()
+                                            fig_margin.add_trace(go.Scatter(
+                                                x=mg_x,
+                                                y=margin_df['Margin (%)'],
+                                                mode='lines+markers+text',
+                                                name=tr("profit_margin"),
+                                                text=margin_df['Margin (%)'].round(2).astype(str) + '%',
+                                                textposition='top center',
+                                                line=dict(color='#d62728', width=3),
+                                                marker=dict(size=8, color='#d62728'),
+                                                fill='tozeroy',
+                                                fillcolor='rgba(214, 39, 40, 0.1)',
+                                                cliponaxis=False
+                                            ))
+                                            x_padding = 0.5
+                                            x_max_index = len(margin_df) - 1
+                                            fig_margin.update_layout(
+                                                title=f"<b>{tr('profit_margin')} ({time_prefix})</b> ({earnings_choice_translated} / {tr('revenue')})",
+                                                xaxis=dict(title=x_label, type='category', categoryorder='array', categoryarray=mg_x, range=[-x_padding, x_max_index + x_padding]),
+                                                yaxis=dict(title=tr("percentage"), ticksuffix='%'),
+                                                hovermode="x unified", margin=dict(t=40, b=20)
+                                            )
+                                            fig_margin = apply_tradingview_plotly_style(fig_margin)
+                                            col_mg2.plotly_chart(fig_margin, use_container_width=True)
+
+                                else:
+                                    st.warning(tr("income_statement_unavailable").format(timeframe=time_prefix))
+
+                                st.markdown("---")
+                                st.subheader(tr("eps_title"))
+
+                                eps_col = 'Diluted EPS' if 'Diluted EPS' in df_fin.columns else (
+                                    'Basic EPS' if 'Basic EPS' in df_fin.columns else None)
+
+                                if eps_col and not df_fin[eps_col].dropna().empty:
+                                    eps_col_translated = tr("diluted_eps") if eps_col == 'Diluted EPS' else tr("basic_eps")
+                                    eps_title = (tr("quarterly_eps") if is_quarterly else tr("annual_eps")).format(metric=eps_col_translated)
+                                    fig_eps = create_combo_chart(
+                                        df_fin,
+                                        eps_col,
+                                        eps_title,
+                                        "#FF9F36",
+                                        change_label,
+                                        x_label,
+                                        value_label=tr("eps_usd"),
+                                        y_title=tr("usd_sign"),
+                                        divisor=1.0
+                                    )
+                                    if fig_eps:
+                                        st.plotly_chart(fig_eps, use_container_width=True)
+                                else:
+                                    st.info(tr("eps_unavailable").format(timeframe=time_prefix))
+
+                                st.markdown("---")
+                                st.subheader(tr("share_count_title"))
+
+                                share_col = 'Diluted Average Shares' if 'Diluted Average Shares' in df_fin.columns else (
+                                    'Basic Average Shares' if 'Basic Average Shares' in df_fin.columns else None)
+
+                                if share_col and not df_fin[share_col].dropna().empty:
+                                    shares_title = tr("quarterly_shares_outstanding") if is_quarterly else tr("annual_shares_outstanding")
+                                    fig_shares = create_combo_chart(
+                                        df_fin,
+                                        share_col,
+                                        shares_title,
+                                        "#E377C2",
+                                        change_label,
+                                        x_label,
+                                        value_label=tr("shares_billions"),
+                                        y_title=tr("billions")
+                                    )
+                                    if fig_shares:
+                                        st.plotly_chart(fig_shares, use_container_width=True)
+
+                                    historical_shares = df_fin[share_col].dropna()
+                                    if len(historical_shares) > 1:
+                                        latest_shares = float(historical_shares.iloc[-1])
+                                        oldest_shares = float(historical_shares.iloc[0])
+                                        _step_pcts = (historical_shares.pct_change().dropna() * 100.0)
+                                        _, _sh_step_filt = _filter_series_sanity(_step_pcts, "shares_change_pct", context=f"{ticker_input}:shares")
+                                        _cum_pct = ((latest_shares - oldest_shares) / oldest_shares * 100.0) if oldest_shares > 0 else None
+                                        _cum_ok, _cum_reason = _sanity_check("shares_total_change_pct", _cum_pct, context=f"{ticker_input}:shares_cum")
+                                        if _sh_step_filt > 0 or _cum_ok is None:
+                                            st.info(
+                                                "ℹ️ נתוני כמות המניות ההיסטוריים כוללים קפיצת יחידות/פיצול/ADR חשודה — התראת דילול/רכישה עצמית מצטברת סוננה (N/A — suspected data error)."
+                                                if st.session_state.language == "he"
+                                                else "ℹ️ Share count history contains a suspected unit/split/ADR-scale anomaly — cumulative buyback/dilution alert suppressed (N/A — suspected data error)."
+                                            )
+                                        elif latest_shares < oldest_shares:
+                                            st.success(
+                                                tr("buyback_alert").format(pct=((oldest_shares - latest_shares) / oldest_shares) * 100))
+                                        elif latest_shares > oldest_shares:
+                                            st.warning(
+                                                tr("dilution_alert").format(pct=((latest_shares - oldest_shares) / oldest_shares) * 100))
+                                else:
+                                    st.info(tr("share_count_unavailable").format(timeframe=time_prefix))
+
+                                st.markdown("---")
+
+                                st.subheader(tr("cash_flow_metrics"))
+                                if df_cf is not None and not df_cf.empty:
+                                    col_cf1, col_cf2 = st.columns(2)
+
+                                    fcf_col = 'Free Cash Flow'
+                                    if fcf_col in df_cf.columns:
+                                        fcf_title = tr("quarterly_fcf") if is_quarterly else tr("annual_fcf")
+                                        fig_fcf = create_combo_chart(df_cf, fcf_col, fcf_title,
+                                                                     "#00CC96", change_label, x_label)
+                                        if fig_fcf:
+                                            col_cf1.plotly_chart(fig_fcf, use_container_width=True)
+
+                                    ocf_col = 'Operating Cash Flow'
+                                    if ocf_col in df_cf.columns:
+                                        ocf_title = tr("quarterly_ocf") if is_quarterly else tr("annual_ocf")
+                                        fig_ocf = create_combo_chart(df_cf, ocf_col, ocf_title,
+                                                                     "#AB63FA", change_label, x_label)
+                                        if fig_ocf:
+                                            col_cf2.plotly_chart(fig_ocf, use_container_width=True)
+                                else:
+                                    st.warning(tr("cash_flow_unavailable").format(timeframe=time_prefix))
+
+                                st.markdown("---")
+                                st.subheader(tr("balance_sheet_metrics"))
+                                if df_bs is not None and not df_bs.empty:
+                                    col_b1, col_b2 = st.columns(2)
+                                    if 'Total Assets' in df_bs.columns:
+                                        fig_assets = create_combo_chart(df_bs, 'Total Assets', f"{time_prefix} - {tr('total_assets')}", "#9467bd",
+                                                                        change_label, x_label)
+                                        if fig_assets:
+                                            col_b1.plotly_chart(fig_assets, use_container_width=True)
+
+                                    liab_col = 'Total Liabilities Net Minority Interest' if 'Total Liabilities Net Minority Interest' in df_bs.columns else 'Total Liabilities'
+                                    if liab_col in df_bs.columns:
+                                        fig_liab = create_combo_chart(df_bs, liab_col, f"{time_prefix} - {tr('total_liabilities')}", "#d62728", change_label,
+                                                                      x_label)
+                                        if fig_liab:
+                                            col_b2.plotly_chart(fig_liab, use_container_width=True)
+
+                                    col_b3, col_b4 = st.columns(2)
+                                    if 'Total Debt' in df_bs.columns:
+                                        fig_debt = create_combo_chart(df_bs, 'Total Debt', f"{time_prefix} - {tr('total_debt')}", "#8c564b", change_label,
+                                                                      x_label)
+                                        if fig_debt:
+                                            col_b3.plotly_chart(fig_debt, use_container_width=True)
+
+                                    cash_col = 'Cash And Cash Equivalents'
+                                    if cash_col in df_bs.columns:
+                                        fig_cash = create_combo_chart(df_bs, cash_col, f"{time_prefix} - {tr('cash_on_hand')}", "#17becf", change_label,
+                                                                      x_label)
+                                        if fig_cash:
+                                            col_b4.plotly_chart(fig_cash, use_container_width=True)
+
+                                    # --- NEW: Leverage Ratios (Liabilities & Debt vs Assets) ---
+                                    st.markdown("---")
+                                    st.subheader(tr("asset_financing_leverage"))
+
+                                    assets_col = 'Total Assets'
+                                    debt_col = 'Total Debt'
+
+                                    if assets_col in df_bs.columns:
+                                        lev_df = pd.DataFrame(index=df_bs.index)
+                                        lev_x = [str(idx) for idx in lev_df.index]
+                                        has_lev_data = False
+                                        fig_lev = go.Figure()
+
+                                        if liab_col in df_bs.columns:
+                                            lev_df['Liabilities to Assets (%)'] = (df_bs[liab_col] / df_bs[assets_col]) * 100
+                                            fig_lev.add_trace(go.Scatter(
+                                                x=lev_x,
+                                                y=lev_df['Liabilities to Assets (%)'],
+                                                mode='lines+markers+text',
+                                                name=tr("total_liab_assets"),
+                                                text=lev_df['Liabilities to Assets (%)'].round(1).astype(str) + '%',
+                                                textposition='top center',
+                                                line=dict(color='#d62728', width=3),
+                                                marker=dict(size=8),
+                                                cliponaxis=False
+                                            ))
+                                            has_lev_data = True
+
+                                        if debt_col in df_bs.columns:
+                                            lev_df['Debt to Assets (%)'] = (df_bs[debt_col] / df_bs[assets_col]) * 100
+                                            fig_lev.add_trace(go.Scatter(
+                                                x=lev_x,
+                                                y=lev_df['Debt to Assets (%)'],
+                                                mode='lines+markers+text',
+                                                name=tr("total_debt_assets"),
+                                                text=lev_df['Debt to Assets (%)'].round(1).astype(str) + '%',
+                                                textposition='bottom center',
+                                                line=dict(color='#8c564b', width=3, dash='dash'),
+                                                marker=dict(size=8),
+                                                cliponaxis=False
+                                            ))
+                                            has_lev_data = True
+
+                                        if has_lev_data:
+                                            x_padding = 0.5
+                                            x_max_index = len(lev_df) - 1
+
+                                            fig_lev.update_layout(
+                                                title=f"<b>{tr('leverage_ratios_title')} ({time_prefix})</b>",
+                                                xaxis=dict(
+                                                    title=x_label,
+                                                    type='category',
+                                                    categoryorder='array',
+                                                    categoryarray=lev_x,
+                                                    range=[-x_padding, x_max_index + x_padding]
+                                                ),
+                                                yaxis=dict(title=tr("percentage"), ticksuffix='%'),
+                                                hovermode="x unified",
+                                                margin=dict(t=40, b=20),
+                                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                                            )
+                                            st.plotly_chart(fig_lev, use_container_width=True)
+                                        else:
+                                            st.info(tr("leverage_data_incomplete").format(timeframe=time_prefix))
+
+                                else:
+                                    st.warning(tr("balance_sheet_unavailable").format(timeframe=time_prefix))
+
+                                st.markdown("---")
+                                st.write(f"### {get_label('Export Financial Data')}")
+                                col_export1, col_export2, col_export3 = st.columns(3)
                     
-                            if df_fin is not None and not df_fin.empty:
-                                csv_is = df_fin.to_csv()
-                                col_export1.download_button(
-                                    label=f"📥 {get_label('Download Income Statement')} (CSV)",
-                                    data=csv_is,
-                                    file_name=f"{ticker_input}_income_statement.csv",
-                                    mime="text/csv",
-                                    key="btn_dl_is"
-                                )
-                            if df_bs is not None and not df_bs.empty:
-                                csv_bs = df_bs.to_csv()
-                                col_export2.download_button(
-                                    label=f"📥 {get_label('Download Balance Sheet')} (CSV)",
-                                    data=csv_bs,
-                                    file_name=f"{ticker_input}_balance_sheet.csv",
-                                    mime="text/csv",
-                                    key="btn_dl_bs"
-                                )
-                            if df_cf is not None and not df_cf.empty:
-                                csv_cf = df_cf.to_csv()
-                                col_export3.download_button(
-                                    label=f"📥 {get_label('Download Cash Flow')} (CSV)",
-                                    data=csv_cf,
-                                    file_name=f"{ticker_input}_cash_flow.csv",
-                                    mime="text/csv",
-                                    key="btn_dl_cf"
-                                )
+                                if df_fin is not None and not df_fin.empty:
+                                    csv_is = df_fin.to_csv()
+                                    col_export1.download_button(
+                                        label=f"📥 {get_label('Download Income Statement')} (CSV)",
+                                        data=csv_is,
+                                        file_name=f"{ticker_input}_income_statement.csv",
+                                        mime="text/csv",
+                                        key="btn_dl_is"
+                                    )
+                                if df_bs is not None and not df_bs.empty:
+                                    csv_bs = df_bs.to_csv()
+                                    col_export2.download_button(
+                                        label=f"📥 {get_label('Download Balance Sheet')} (CSV)",
+                                        data=csv_bs,
+                                        file_name=f"{ticker_input}_balance_sheet.csv",
+                                        mime="text/csv",
+                                        key="btn_dl_bs"
+                                    )
+                                if df_cf is not None and not df_cf.empty:
+                                    csv_cf = df_cf.to_csv()
+                                    col_export3.download_button(
+                                        label=f"📥 {get_label('Download Cash Flow')} (CSV)",
+                                        data=csv_cf,
+                                        file_name=f"{ticker_input}_cash_flow.csv",
+                                        mime="text/csv",
+                                        key="btn_dl_cf"
+                                    )
+                            commit_slot_key("_rendered_t2_key", _t2_yr_key)
 
                         # ==========================================
                         # TAB 3: FINANCIAL HEALTH CHECK
@@ -9583,507 +9661,506 @@ with _app_page_slot.container():
                                         include_header=False,
                                         scroll=False,
                                     )
-                                    commit_slot_key("_rendered_tm_yr_key", _tm_yr_key)
-                                    _tm_yr_slot.empty()
+                                    with slot_container(_tm_yr_slot, slot_container_key("mlx_tm", ticker_input, selected_year, projection_years)):
+                                        if selected_year:
+                                            target_year = selected_year + projection_years
+                                            st.markdown(tr("running_consensus_valuation").format(year=selected_year, years=projection_years, target_year=target_year))
 
-                                    if selected_year:
-                                        target_year = selected_year + projection_years
-                                        st.markdown(tr("running_consensus_valuation").format(year=selected_year, years=projection_years, target_year=target_year))
+                                            hist_fin = df_fin_a.loc[selected_year]
+                                            hist_cf = df_cf_a.loc[selected_year] if (
+                                                        df_cf_a is not None and not df_cf_a.empty and selected_year in df_cf_a.index) else pd.Series()
 
-                                        hist_fin = df_fin_a.loc[selected_year]
-                                        hist_cf = df_cf_a.loc[selected_year] if (
-                                                    df_cf_a is not None and not df_cf_a.empty and selected_year in df_cf_a.index) else pd.Series()
+                                            hist_price_slice = history[history.index.year <= selected_year]
+                                            if not hist_price_slice.empty:
+                                                hist_price = hist_price_slice['Close'].iloc[-1]
+                                                hist_date = hist_price_slice.index[-1].strftime('%Y-%m-%d')
 
-                                        hist_price_slice = history[history.index.year <= selected_year]
-                                        if not hist_price_slice.empty:
-                                            hist_price = hist_price_slice['Close'].iloc[-1]
-                                            hist_date = hist_price_slice.index[-1].strftime('%Y-%m-%d')
+                                                st.write(tr("historical_stock_price").format(date=hist_date, price=hist_price))
 
-                                            st.write(tr("historical_stock_price").format(date=hist_date, price=hist_price))
+                                                # --- Fetch Historical Annual Metrics ---
+                                                hist_shares = hist_fin.get('Diluted Average Shares',
+                                                                           hist_fin.get('Basic Average Shares', shares_out))
+                                                if not hist_shares or hist_shares <= 0:
+                                                    hist_shares = shares_out
 
-                                            # --- Fetch Historical Annual Metrics ---
-                                            hist_shares = hist_fin.get('Diluted Average Shares',
-                                                                       hist_fin.get('Basic Average Shares', shares_out))
-                                            if not hist_shares or hist_shares <= 0:
-                                                hist_shares = shares_out
+                                                hist_eps = hist_fin.get('Diluted EPS', hist_fin.get('Basic EPS', 0))
+                                                if pd.isna(hist_eps) or hist_eps == 0:
+                                                    hist_net_income = hist_fin.get('Net Income', 0)
+                                                    hist_eps = hist_net_income / hist_shares if hist_shares > 0 else 0
 
-                                            hist_eps = hist_fin.get('Diluted EPS', hist_fin.get('Basic EPS', 0))
-                                            if pd.isna(hist_eps) or hist_eps == 0:
-                                                hist_net_income = hist_fin.get('Net Income', 0)
-                                                hist_eps = hist_net_income / hist_shares if hist_shares > 0 else 0
+                                                rev_col = 'Total Revenue' if 'Total Revenue' in hist_fin else (
+                                                    'Operating Revenue' if 'Operating Revenue' in hist_fin else None)
+                                                hist_rev = hist_fin.get(rev_col, 0) if rev_col else 0
+                                                hist_rev_per_share = hist_rev / hist_shares if hist_shares > 0 else 0
 
-                                            rev_col = 'Total Revenue' if 'Total Revenue' in hist_fin else (
-                                                'Operating Revenue' if 'Operating Revenue' in hist_fin else None)
-                                            hist_rev = hist_fin.get(rev_col, 0) if rev_col else 0
-                                            hist_rev_per_share = hist_rev / hist_shares if hist_shares > 0 else 0
+                                                fcf_col = 'Free Cash Flow'
+                                                hist_fcf = hist_cf.get(fcf_col, 0) if (
+                                                            not hist_cf.empty and fcf_col in hist_cf) else 0
+                                                if pd.isna(hist_fcf) or hist_fcf <= 0:
+                                                    hist_fcf = hist_rev * 0.10
+                                                hist_fcf_per_share = hist_fcf / hist_shares if hist_shares > 0 else 0
 
-                                            fcf_col = 'Free Cash Flow'
-                                            hist_fcf = hist_cf.get(fcf_col, 0) if (
-                                                        not hist_cf.empty and fcf_col in hist_cf) else 0
-                                            if pd.isna(hist_fcf) or hist_fcf <= 0:
-                                                hist_fcf = hist_rev * 0.10
-                                            hist_fcf_per_share = hist_fcf / hist_shares if hist_shares > 0 else 0
+                                                # --- Dynamic Baseline Calculations for Growth ---
+                                                auto_growth_rate = 15.0
+                                                past_years = [y for y in available_years if y < selected_year]
+                                                lookback_years = 0
+                                                if past_years:
+                                                    oldest_year = min(past_years)
+                                                    lookback_years = selected_year - oldest_year
+                                                    past_fin = df_fin_a.loc[oldest_year]
 
-                                            # --- Dynamic Baseline Calculations for Growth ---
-                                            auto_growth_rate = 15.0
-                                            past_years = [y for y in available_years if y < selected_year]
-                                            lookback_years = 0
-                                            if past_years:
-                                                oldest_year = min(past_years)
-                                                lookback_years = selected_year - oldest_year
-                                                past_fin = df_fin_a.loc[oldest_year]
+                                                    past_eps = past_fin.get('Diluted EPS', past_fin.get('Basic EPS', 0))
+                                                    if pd.isna(past_eps) or past_eps == 0:
+                                                        p_shares = past_fin.get('Diluted Average Shares',
+                                                                                past_fin.get('Basic Average Shares', shares_out))
+                                                        p_ni = past_fin.get('Net Income', 0)
+                                                        past_eps = p_ni / p_shares if (p_shares and p_shares > 0) else 0
 
-                                                past_eps = past_fin.get('Diluted EPS', past_fin.get('Basic EPS', 0))
-                                                if pd.isna(past_eps) or past_eps == 0:
-                                                    p_shares = past_fin.get('Diluted Average Shares',
-                                                                            past_fin.get('Basic Average Shares', shares_out))
-                                                    p_ni = past_fin.get('Net Income', 0)
-                                                    past_eps = p_ni / p_shares if (p_shares and p_shares > 0) else 0
+                                                    if past_eps > 0 and hist_eps > 0 and lookback_years > 0:
+                                                        auto_growth_rate = ((hist_eps / past_eps) ** (1 / lookback_years) - 1) * 100
 
-                                                if past_eps > 0 and hist_eps > 0 and lookback_years > 0:
-                                                    auto_growth_rate = ((hist_eps / past_eps) ** (1 / lookback_years) - 1) * 100
+                                                auto_growth_rate = min(max(auto_growth_rate, -20.0), 50.0)
 
-                                            auto_growth_rate = min(max(auto_growth_rate, -20.0), 50.0)
+                                                # --- OVERRIDE WITH LIVE TTM DATA IF LATEST YEAR IS SELECTED (To Match Tab 4 perfectly) ---
+                                                is_latest_year = (selected_year == available_years[0])
 
-                                            # --- OVERRIDE WITH LIVE TTM DATA IF LATEST YEAR IS SELECTED (To Match Tab 4 perfectly) ---
-                                            is_latest_year = (selected_year == available_years[0])
+                                                tm_trade_curr = _norm_currency_code(info.get("_trade_currency") or info.get("currency", "USD"))
+                                                tm_fin_curr = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or tm_trade_curr)
+                                                tm_fx_fin_to_trade, tm_fx_series = get_fx_data(tm_fin_curr, tm_trade_curr)
+                                                if not tm_fx_fin_to_trade or tm_fx_fin_to_trade <= 0:
+                                                    tm_fx_fin_to_trade = info.get("_fx_fin_to_trade") or 1.0
+                                                tm_fx_hist = tm_fx_fin_to_trade
+                                                if tm_fx_series is not None and not tm_fx_series.empty:
+                                                    _fx_yr = tm_fx_series[tm_fx_series.index.year <= selected_year]
+                                                    if not _fx_yr.empty and float(_fx_yr.iloc[-1]) > 0:
+                                                        tm_fx_hist = float(_fx_yr.iloc[-1])
+                                                hist_price_fin = float(hist_price) / (tm_fx_hist if tm_fx_hist > 0 else 1.0)
 
-                                            tm_trade_curr = _norm_currency_code(info.get("_trade_currency") or info.get("currency", "USD"))
-                                            tm_fin_curr = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or tm_trade_curr)
-                                            tm_fx_fin_to_trade, tm_fx_series = get_fx_data(tm_fin_curr, tm_trade_curr)
-                                            if not tm_fx_fin_to_trade or tm_fx_fin_to_trade <= 0:
-                                                tm_fx_fin_to_trade = info.get("_fx_fin_to_trade") or 1.0
-                                            tm_fx_hist = tm_fx_fin_to_trade
-                                            if tm_fx_series is not None and not tm_fx_series.empty:
-                                                _fx_yr = tm_fx_series[tm_fx_series.index.year <= selected_year]
-                                                if not _fx_yr.empty and float(_fx_yr.iloc[-1]) > 0:
-                                                    tm_fx_hist = float(_fx_yr.iloc[-1])
-                                            hist_price_fin = float(hist_price) / (tm_fx_hist if tm_fx_hist > 0 else 1.0)
+                                                if is_latest_year:
+                                                    hist_shares = shares_out
+                                                    ttm_eps = info.get('trailingEps')
+                                                    if ttm_eps:
+                                                        hist_eps = float(ttm_eps) / (tm_fx_fin_to_trade if tm_fx_fin_to_trade > 0 else 1.0)
 
-                                            if is_latest_year:
-                                                hist_shares = shares_out
-                                                ttm_eps = info.get('trailingEps')
-                                                if ttm_eps:
-                                                    hist_eps = float(ttm_eps) / (tm_fx_fin_to_trade if tm_fx_fin_to_trade > 0 else 1.0)
+                                                    ttm_rev = info.get('totalRevenue')
+                                                    if ttm_rev and shares_out > 0:
+                                                        hist_rev_per_share = ttm_rev / shares_out
 
-                                                ttm_rev = info.get('totalRevenue')
-                                                if ttm_rev and shares_out > 0:
-                                                    hist_rev_per_share = ttm_rev / shares_out
+                                                    ttm_fcf = info.get('freeCashflow')
+                                                    if ttm_fcf and shares_out > 0:
+                                                        hist_fcf_per_share = ttm_fcf / shares_out
 
-                                                ttm_fcf = info.get('freeCashflow')
-                                                if ttm_fcf and shares_out > 0:
-                                                    hist_fcf_per_share = ttm_fcf / shares_out
+                                                hist_pe = (hist_price_fin / hist_eps) if hist_eps > 0 else 15.0
+                                                hist_ps = (hist_price_fin / hist_rev_per_share) if hist_rev_per_share > 0 else 3.0
+                                                hist_pfcf = (hist_price_fin / hist_fcf_per_share) if hist_fcf_per_share > 0 else 15.0
 
-                                            hist_pe = (hist_price_fin / hist_eps) if hist_eps > 0 else 15.0
-                                            hist_ps = (hist_price_fin / hist_rev_per_share) if hist_rev_per_share > 0 else 3.0
-                                            hist_pfcf = (hist_price_fin / hist_fcf_per_share) if hist_fcf_per_share > 0 else 15.0
-
-                                            default_exit_pe = min(max(avg_pe if is_latest_year else hist_pe, 10.0), 25.0)
-                                            target_ps_info = hist_ps if tm_fin_curr != tm_trade_curr else info.get('priceToSalesTrailing12Months', 3.0)
-                                            default_exit_ps = min(max(target_ps_info if is_latest_year else hist_ps, 0.5), 10.0)
+                                                default_exit_pe = min(max(avg_pe if is_latest_year else hist_pe, 10.0), 25.0)
+                                                target_ps_info = hist_ps if tm_fin_curr != tm_trade_curr else info.get('priceToSalesTrailing12Months', 3.0)
+                                                default_exit_ps = min(max(target_ps_info if is_latest_year else hist_ps, 0.5), 10.0)
                                     
-                                            target_fcf_info = info.get('priceToFreeCashflow')
-                                            if not target_fcf_info or target_fcf_info <= 0:
-                                                target_fcf_info = avg_pe if avg_pe else 18.0
-                                            default_exit_pfcf = min(max(target_fcf_info if is_latest_year else hist_pfcf, 12.0),
-                                                                    25.0)
+                                                target_fcf_info = info.get('priceToFreeCashflow')
+                                                if not target_fcf_info or target_fcf_info <= 0:
+                                                    target_fcf_info = avg_pe if avg_pe else 18.0
+                                                default_exit_pfcf = min(max(target_fcf_info if is_latest_year else hist_pfcf, 12.0),
+                                                                        25.0)
 
-                                            def_earn_g = auto_growth_rate
-                                            def_rev_g = auto_growth_rate
-                                            if is_latest_year:
-                                                def_earn_g = growth_rate
-                                                rg_info = info.get('revenueGrowth')
-                                                if rg_info is not None: def_rev_g = rg_info * 100
-
-                                            st.markdown("---")
-                                            if tm_fin_curr != tm_trade_curr:
-                                                st.caption(
-                                                    f"💱 Base starting metrics are in company reporting currency ({tm_fin_curr}); "
-                                                    f"valuation results are converted to {tm_trade_curr} ({cs()})."
-                                                )
-                                            _tm_k = f"{ticker_input}_{selected_year}"
-                                            st.markdown(f"**{tr('base_starting_metrics')}**")
-                                            col_m1, col_m2, col_m3 = st.columns(3)
-                                            user_eps = col_m1.number_input(tr("base_eps"), value=float(hist_eps), step=0.1,
-                                                                           format="%.2f", key=f"tm_eps_{_tm_k}")
-                                            user_rev_ps = col_m2.number_input(tr("base_rev_share"),
-                                                                              value=float(hist_rev_per_share), step=0.5,
-                                                                              format="%.2f", key=f"tm_revps_{_tm_k}")
-                                            user_fcf_ps = col_m3.number_input(tr("base_fcf_share"),
-                                                                              value=float(hist_fcf_per_share), step=0.1,
-                                                                              format="%.2f", key=f"tm_fcfps_{_tm_k}")
-
-                                            st.markdown(f"**{tr('growth_assumptions')}**")
-                                            col_g1, col_g2 = st.columns(2)
-                                            user_earn_growth = col_g1.number_input(tr("earnings_fcf_growth_cagr"),
-                                                                                   value=float(def_earn_g), step=0.5,
-                                                                                   format="%.2f", key=f"tm_eg_{_tm_k}")
-                                            user_rev_growth = col_g2.number_input(tr("revenue_growth_cagr"),
-                                                                                  value=float(def_rev_g), step=0.5,
-                                                                                  format="%.2f", key=f"tm_rg_{_tm_k}")
-                                            _tm_cap_notice = format_dcf_cap_notice(user_earn_growth, lang=st.session_state.language)
-                                            if _tm_cap_notice:
-                                                st.info(_tm_cap_notice)
-
-                                            st.markdown(
-                                                f"**{tr('exit_multiples')}**")
-                                            col_e1, col_e2, col_e3 = st.columns(3)
-                                            user_exit_pe = col_e1.number_input(tr("target_pe"), value=float(default_exit_pe),
-                                                                               step=1.0, key=f"tm_pe_{_tm_k}")
-                                            user_exit_ps = col_e2.number_input(tr("target_ps"), value=float(default_exit_ps),
-                                                                               step=0.5, key=f"tm_ps_{_tm_k}")
-                                            user_exit_pfcf = col_e3.number_input(tr("target_pfcf"),
-                                                                                 value=float(default_exit_pfcf), step=1.0, key=f"tm_pfcf_{_tm_k}")
-
-                                            # --- Reconstruct the info object to inject into calculate_valuations ---
-                                            if is_latest_year:
-                                                # For the most recent year, use the live ticker info directly to guarantee identical inputs.
-                                                hist_info = info.copy()
-                                                # Override only the editable base metrics while keeping original multiples and ratios.
-                                                hist_info['sharesOutstanding'] = hist_shares
-                                                hist_info['impliedSharesOutstanding'] = hist_shares
-                                                hist_info['currentPrice'] = hist_price
-                                                hist_info['trailingEps'] = user_eps
-                                                hist_info['_trailing_eps_currency'] = tm_fin_curr
-                                                # Derive total revenue and free cash flow from per-share values provided by the user.
-                                                hist_info['totalRevenue'] = user_rev_ps * hist_shares
-                                                hist_info['freeCashflow'] = user_fcf_ps * hist_shares
-                                                # Growth rates are taken from the editable fields.
-                                                hist_info['revenueGrowth'] = user_rev_growth / 100.0
-                                                hist_info['earningsGrowth'] = user_earn_growth / 100.0
-                                                # Exit multiples: allow user edits but fall back to live values when not edited.
-                                                hist_info['priceToSalesTrailing12Months'] = user_exit_ps
-                                                hist_info['priceToFreeCashflow'] = user_exit_pfcf
-                                            else:
-                                                # Historical year: build a full info dict mirroring the structure used for live calculations.
-                                                hist_bs = df_bs_a.loc[selected_year] if (df_bs_a is not None and not df_bs_a.empty and selected_year in df_bs_a.index) else pd.Series()
-                                                hist_cf = df_cf_a.loc[selected_year] if (df_cf_a is not None and not df_cf_a.empty and selected_year in df_cf_a.index) else pd.Series()
-
-                                                hist_ebitda = hist_fin.get('EBITDA', hist_fin.get('Operating Income', 0))
-                                                if pd.isna(hist_ebitda) or hist_ebitda <= 0:
-                                                    hist_ebitda = (user_rev_ps * hist_shares) * 0.15
-
-                                                hist_equity = hist_bs.get('Stockholders Equity', hist_bs.get('Total Assets', 0) - hist_bs.get('Total Liabilities Net Minority Interest', 0))
-                                                if pd.isna(hist_equity) or hist_equity <= 0:
-                                                    hist_equity = hist_shares * (hist_price_fin / 3.0)
-
-                                                hist_bv = hist_equity / hist_shares
-                                                hist_roe = (hist_fin.get('Net Income', 0) / hist_equity) if hist_equity > 0 else 0.12
-                                                if pd.isna(hist_roe):
-                                                    hist_roe = 0.12
-
-                                                hist_debt = hist_bs.get('Total Debt', 0)
-                                                if pd.isna(hist_debt):
-                                                    hist_debt = 0
-                                                hist_cash = hist_bs.get('Cash And Cash Equivalents', 0)
-                                                if pd.isna(hist_cash):
-                                                    hist_cash = 0
-
-                                                hist_info = {
-                                                    'sharesOutstanding': hist_shares,
-                                                    'impliedSharesOutstanding': hist_shares,
-                                                    'currentPrice': hist_price,
-                                                    'currency': tm_trade_curr,
-                                                    'financialCurrency': tm_fin_curr,
-                                                    '_trade_currency': tm_trade_curr,
-                                                    '_financial_currency': tm_fin_curr,
-                                                    '_fx_fin_to_trade': tm_fx_hist,
-                                                    '_trailing_eps_currency': tm_fin_curr,
-                                                    'trailingEps': user_eps,
-                                                    'totalRevenue': user_rev_ps * hist_shares,
-                                                    'freeCashflow': user_fcf_ps * hist_shares,
-                                                    'revenueGrowth': user_rev_growth / 100.0,
-                                                    'earningsGrowth': user_earn_growth / 100.0,
-                                                    'priceToSalesTrailing12Months': user_exit_ps,
-                                                    'priceToFreeCashflow': user_exit_pfcf,
-                                                    'ebitda': hist_ebitda,
-                                                    'bookValue': hist_bv,
-                                                    'returnOnEquity': hist_roe,
-                                                    'priceToBook': info.get('priceToBook', user_exit_ps * 2.0),
-                                                    'totalDebt': hist_debt,
-                                                    'totalCash': hist_cash,
-                                                    'enterpriseToEbitda': user_exit_pe,
-                                                }
-
-                                            hist_fin_df = df_fin_a[df_fin_a.index <= selected_year] if (df_fin_a is not None and not df_fin_a.empty) else pd.DataFrame(hist_fin).T
-                                            hist_bs_df = df_bs_a[df_bs_a.index <= selected_year] if (df_bs_a is not None and not df_bs_a.empty) else None
-                                            hist_cf_df = df_cf_a[df_cf_a.index <= selected_year] if (df_cf_a is not None and not df_cf_a.empty) else None
-
-                                            # Use the exact same valuation engine & WACC as Tab 4 (Valuation Consensus)
-                                            _inputs_untouched = (
-                                                is_latest_year
-                                                and abs(user_eps - float(hist_eps)) < 0.02
-                                                and abs(user_rev_ps - float(hist_rev_per_share)) < 0.05
-                                                and abs(user_fcf_ps - float(hist_fcf_per_share)) < 0.05
-                                                and abs(user_earn_growth - float(def_earn_g)) < 0.05
-                                                and abs(user_rev_growth - float(def_rev_g)) < 0.05
-                                            )
-                                            if _inputs_untouched and valuations:
-                                                if projection_years == 5:
-                                                    # Exact penny-for-penny parity with Tab 4 Valuation Consensus!
-                                                    hist_valuations = valuations
-                                                else:
-                                                    # Exact live inputs for the selected horizon + lock intrinsic_value to Tab 4
-                                                    hist_valuations = calculate_valuations(
-                                                        info, df_fin_a, avg_pe=float(avg_pe),
-                                                        growth_rate=float(growth_rate),
-                                                        discount_rate=float(discount_rate),
-                                                        years=projection_years,
-                                                        use_wacc=True,
-                                                        df_bs=df_bs_a,
-                                                        df_cf=df_cf_a,
-                                                        history=history,
-                                                    )
-                                                    for _mk, _mv in hist_valuations.items():
-                                                        if _mk != "_meta" and _mk in valuations and isinstance(_mv, dict) and isinstance(valuations[_mk], dict):
-                                                            _mv["intrinsic_value"] = valuations[_mk].get("intrinsic_value", _mv.get("intrinsic_value"))
-                                            else:
-                                                hist_valuations = calculate_valuations(
-                                                    hist_info, hist_fin_df, avg_pe=user_exit_pe,
-                                                    growth_rate=user_earn_growth,
-                                                    discount_rate=discount_rate,
-                                                    years=projection_years,
-                                                    use_wacc=True,
-                                                    df_bs=hist_bs_df,
-                                                    df_cf=hist_cf_df,
-                                                    history=hist_price_slice,
-                                                )
-
-                                            hist_models = {k: v for k, v in hist_valuations.items() if k != '_meta'}
-
-                                            if hist_models and len(hist_models) >= 2:
-                                                h_ivs = [v['intrinsic_value'] for v in hist_models.values()]
-                                                h_fps = [v['future_price'] for v in hist_models.values()]
-
-                                                avg_intrinsic = sum(h_ivs) / len(h_ivs)
-                                                avg_target = sum(h_fps) / len(h_fps)
+                                                def_earn_g = auto_growth_rate
+                                                def_rev_g = auto_growth_rate
+                                                if is_latest_year:
+                                                    def_earn_g = growth_rate
+                                                    rg_info = info.get('revenueGrowth')
+                                                    if rg_info is not None: def_rev_g = rg_info * 100
 
                                                 st.markdown("---")
-                                                st.subheader(tr("backtest_results_header").format(years=projection_years))
+                                                if tm_fin_curr != tm_trade_curr:
+                                                    st.caption(
+                                                        f"💱 Base starting metrics are in company reporting currency ({tm_fin_curr}); "
+                                                        f"valuation results are converted to {tm_trade_curr} ({cs()})."
+                                                    )
+                                                _tm_k = f"{ticker_input}_{selected_year}"
+                                                st.markdown(f"**{tr('base_starting_metrics')}**")
+                                                col_m1, col_m2, col_m3 = st.columns(3)
+                                                user_eps = col_m1.number_input(tr("base_eps"), value=float(hist_eps), step=0.1,
+                                                                               format="%.2f", key=f"tm_eps_{_tm_k}")
+                                                user_rev_ps = col_m2.number_input(tr("base_rev_share"),
+                                                                                  value=float(hist_rev_per_share), step=0.5,
+                                                                                  format="%.2f", key=f"tm_revps_{_tm_k}")
+                                                user_fcf_ps = col_m3.number_input(tr("base_fcf_share"),
+                                                                                  value=float(hist_fcf_per_share), step=0.1,
+                                                                                  format="%.2f", key=f"tm_fcfps_{_tm_k}")
 
-                                                # --- Summary metrics ---
-                                                bm1, bm2, bm3, bm4 = st.columns(4)
-                                                bm1.metric("📍 Starting Price", f"{cs()}{hist_price:.2f}", f"{selected_year}")
-                                                bm2.metric("💎 Average Intrinsic Value", f"{cs()}{avg_intrinsic:.2f}")
-                                                bm3.metric(f"🎯 Average {projection_years}Y Target", f"{cs()}{avg_target:.2f}")
-                                                proj_cagr = ((avg_target / hist_price) ** (1 / projection_years) - 1) * 100 if hist_price > 0 and projection_years > 0 else 0
-                                                bm4.metric("📈 Projected CAGR", f"{proj_cagr:.1f}%")
+                                                st.markdown(f"**{tr('growth_assumptions')}**")
+                                                col_g1, col_g2 = st.columns(2)
+                                                user_earn_growth = col_g1.number_input(tr("earnings_fcf_growth_cagr"),
+                                                                                       value=float(def_earn_g), step=0.5,
+                                                                                       format="%.2f", key=f"tm_eg_{_tm_k}")
+                                                user_rev_growth = col_g2.number_input(tr("revenue_growth_cagr"),
+                                                                                      value=float(def_rev_g), step=0.5,
+                                                                                      format="%.2f", key=f"tm_rg_{_tm_k}")
+                                                _tm_cap_notice = format_dcf_cap_notice(user_earn_growth, lang=st.session_state.language)
+                                                if _tm_cap_notice:
+                                                    st.info(_tm_cap_notice)
 
                                                 st.markdown(
-                                                    tr("backtest_target_intrinsic").format(years=projection_years, avg_target=avg_target, avg_intrinsic=avg_intrinsic)
-                                                )
+                                                    f"**{tr('exit_multiples')}**")
+                                                col_e1, col_e2, col_e3 = st.columns(3)
+                                                user_exit_pe = col_e1.number_input(tr("target_pe"), value=float(default_exit_pe),
+                                                                                   step=1.0, key=f"tm_pe_{_tm_k}")
+                                                user_exit_ps = col_e2.number_input(tr("target_ps"), value=float(default_exit_ps),
+                                                                                   step=0.5, key=f"tm_ps_{_tm_k}")
+                                                user_exit_pfcf = col_e3.number_input(tr("target_pfcf"),
+                                                                                     value=float(default_exit_pfcf), step=1.0, key=f"tm_pfcf_{_tm_k}")
 
-                                                # Compare historic starting price to calculated intrinsic value
-                                                diff_starting = ((hist_price - avg_intrinsic) / avg_intrinsic) * 100
-                                                if hist_price < avg_intrinsic:
-                                                    st.info(tr("historic_price_undervalued_info").format(year=selected_year, price=hist_price, intrinsic=avg_intrinsic, pct=abs(diff_starting)))
+                                                # --- Reconstruct the info object to inject into calculate_valuations ---
+                                                if is_latest_year:
+                                                    # For the most recent year, use the live ticker info directly to guarantee identical inputs.
+                                                    hist_info = info.copy()
+                                                    # Override only the editable base metrics while keeping original multiples and ratios.
+                                                    hist_info['sharesOutstanding'] = hist_shares
+                                                    hist_info['impliedSharesOutstanding'] = hist_shares
+                                                    hist_info['currentPrice'] = hist_price
+                                                    hist_info['trailingEps'] = user_eps
+                                                    hist_info['_trailing_eps_currency'] = tm_fin_curr
+                                                    # Derive total revenue and free cash flow from per-share values provided by the user.
+                                                    hist_info['totalRevenue'] = user_rev_ps * hist_shares
+                                                    hist_info['freeCashflow'] = user_fcf_ps * hist_shares
+                                                    # Growth rates are taken from the editable fields.
+                                                    hist_info['revenueGrowth'] = user_rev_growth / 100.0
+                                                    hist_info['earningsGrowth'] = user_earn_growth / 100.0
+                                                    # Exit multiples: allow user edits but fall back to live values when not edited.
+                                                    hist_info['priceToSalesTrailing12Months'] = user_exit_ps
+                                                    hist_info['priceToFreeCashflow'] = user_exit_pfcf
                                                 else:
-                                                    st.info(tr("historic_price_overvalued_info").format(year=selected_year, price=hist_price, intrinsic=avg_intrinsic, pct=abs(diff_starting)))
+                                                    # Historical year: build a full info dict mirroring the structure used for live calculations.
+                                                    hist_bs = df_bs_a.loc[selected_year] if (df_bs_a is not None and not df_bs_a.empty and selected_year in df_bs_a.index) else pd.Series()
+                                                    hist_cf = df_cf_a.loc[selected_year] if (df_cf_a is not None and not df_cf_a.empty and selected_year in df_cf_a.index) else pd.Series()
 
-                                                # --- Find actual price at target year ---
-                                                target_price_slice = history[history.index.year == target_year]
-                                                actual_target_price = None
-                                                actual_target_date = None
-                                                if not target_price_slice.empty:
-                                                    actual_target_price = target_price_slice['Close'].iloc[-1]
-                                                    actual_target_date = target_price_slice.index[-1].strftime('%Y-%m-%d')
+                                                    hist_ebitda = hist_fin.get('EBITDA', hist_fin.get('Operating Income', 0))
+                                                    if pd.isna(hist_ebitda) or hist_ebitda <= 0:
+                                                        hist_ebitda = (user_rev_ps * hist_shares) * 0.15
 
-                                                # --- Full model results table ---
-                                                st.markdown("---")
-                                                st.markdown(f"### 📈 All Models — {projection_years}-Year Results")
-                                                if actual_target_price is not None:
-                                                    st.caption(
-                                                        f"📌 Verdict thresholds: ✅ Accurate (|error| ≤ {TM_ACCURATE_MAX_ERR_PCT:.0f}%) · "
-                                                        f"🟡 Rough ({TM_ACCURATE_MAX_ERR_PCT:.0f}%–{TM_ROUGH_MAX_ERR_PCT:.0f}%) · "
-                                                        f"❌ Missed (> {TM_ROUGH_MAX_ERR_PCT:.0f}%)"
-                                                    )
-                                                result_rows = []
-                                                model_errors = {}  # for accuracy chart
-                                                for mname, mdata in hist_models.items():
-                                                    fp = mdata['future_price']
-                                                    iv = mdata['intrinsic_value']
-                                                    proj_ret = ((fp / hist_price) - 1) * 100 if hist_price > 0 else 0
-                                                    row = {
-                                                        "Model": mname,
-                                                        "Projected Target": f"{cs()}{fp:.2f}",
-                                                        "Proj Return": f"{'▲' if proj_ret >= 0 else '▼'}{abs(proj_ret):.1f}%",
-                                                        "Intrinsic Value": f"{cs()}{iv:.2f}",
+                                                    hist_equity = hist_bs.get('Stockholders Equity', hist_bs.get('Total Assets', 0) - hist_bs.get('Total Liabilities Net Minority Interest', 0))
+                                                    if pd.isna(hist_equity) or hist_equity <= 0:
+                                                        hist_equity = hist_shares * (hist_price_fin / 3.0)
+
+                                                    hist_bv = hist_equity / hist_shares
+                                                    hist_roe = (hist_fin.get('Net Income', 0) / hist_equity) if hist_equity > 0 else 0.12
+                                                    if pd.isna(hist_roe):
+                                                        hist_roe = 0.12
+
+                                                    hist_debt = hist_bs.get('Total Debt', 0)
+                                                    if pd.isna(hist_debt):
+                                                        hist_debt = 0
+                                                    hist_cash = hist_bs.get('Cash And Cash Equivalents', 0)
+                                                    if pd.isna(hist_cash):
+                                                        hist_cash = 0
+
+                                                    hist_info = {
+                                                        'sharesOutstanding': hist_shares,
+                                                        'impliedSharesOutstanding': hist_shares,
+                                                        'currentPrice': hist_price,
+                                                        'currency': tm_trade_curr,
+                                                        'financialCurrency': tm_fin_curr,
+                                                        '_trade_currency': tm_trade_curr,
+                                                        '_financial_currency': tm_fin_curr,
+                                                        '_fx_fin_to_trade': tm_fx_hist,
+                                                        '_trailing_eps_currency': tm_fin_curr,
+                                                        'trailingEps': user_eps,
+                                                        'totalRevenue': user_rev_ps * hist_shares,
+                                                        'freeCashflow': user_fcf_ps * hist_shares,
+                                                        'revenueGrowth': user_rev_growth / 100.0,
+                                                        'earningsGrowth': user_earn_growth / 100.0,
+                                                        'priceToSalesTrailing12Months': user_exit_ps,
+                                                        'priceToFreeCashflow': user_exit_pfcf,
+                                                        'ebitda': hist_ebitda,
+                                                        'bookValue': hist_bv,
+                                                        'returnOnEquity': hist_roe,
+                                                        'priceToBook': info.get('priceToBook', user_exit_ps * 2.0),
+                                                        'totalDebt': hist_debt,
+                                                        'totalCash': hist_cash,
+                                                        'enterpriseToEbitda': user_exit_pe,
                                                     }
-                                                    if actual_target_price is not None:
-                                                        err_pct = abs(fp - actual_target_price) / actual_target_price * 100
-                                                        accuracy = max(0.0, 100.0 - err_pct)
-                                                        verdict = time_machine_verdict(err_pct, lang=st.session_state.language)
-                                                        row["Actual Price"] = f"{cs()}{actual_target_price:.2f}"
-                                                        row["Error %"] = f"{err_pct:.1f}%"
-                                                        row["Accuracy"] = f"{accuracy:.0f}%"
-                                                        row["Verdict"] = verdict
-                                                        model_errors[mname] = err_pct
-                                                    result_rows.append(row)
 
-                                                result_df = pd.DataFrame(result_rows).set_index("Model")
-                                                st.dataframe(result_df, use_container_width=True)
+                                                hist_fin_df = df_fin_a[df_fin_a.index <= selected_year] if (df_fin_a is not None and not df_fin_a.empty) else pd.DataFrame(hist_fin).T
+                                                hist_bs_df = df_bs_a[df_bs_a.index <= selected_year] if (df_bs_a is not None and not df_bs_a.empty) else None
+                                                hist_cf_df = df_cf_a[df_cf_a.index <= selected_year] if (df_cf_a is not None and not df_cf_a.empty) else None
 
-                                                # --- Accuracy chart (if actual price available) ---
-                                                if actual_target_price is not None:
-                                                    st.markdown("---")
-                                                    st.subheader(tr("performance_at_target_year").format(year=target_year, date=actual_target_date))
-
-                                                    # Comparison metrics
-                                                    ap1, ap2, ap3, ap4 = st.columns(4)
-                                                    ap1.metric(tr("actual_closing_price_in_year").format(year=target_year), f"{cs()}{actual_target_price:.2f}")
-                                                    ap2.metric(tr("projected_target_price"), f"{cs()}{avg_target:.2f}")
-                                                    actual_cagr = ((actual_target_price / hist_price) ** (1 / projection_years) - 1) * 100 if hist_price > 0 and projection_years > 0 else 0
-                                                    ap3.metric("Actual CAGR", f"{actual_cagr:.1f}%")
-                                                    _avg_err_all = (sum(model_errors.values()) / len(model_errors)) if model_errors else 100.0
-                                                    _mean_acc_all = (sum(max(0.0, 100.0 - e) for e in model_errors.values()) / len(model_errors)) if model_errors else 0.0
-                                                    ap4.metric("Mean Model Accuracy", f"{_mean_acc_all:.1f}%", f"Avg Error {_avg_err_all:.1f}%", delta_color="off")
-
-                                                    # Text derived STRICTLY from computed Mean Accuracy % (never praises 0% accuracy!)
-                                                    _acc_sev, _acc_msg = time_machine_accuracy_summary(_mean_acc_all, lang=st.session_state.language)
-                                                    if _acc_sev == "success":
-                                                        st.success(_acc_msg)
-                                                    elif _acc_sev == "warning":
-                                                        st.warning(_acc_msg)
+                                                # Use the exact same valuation engine & WACC as Tab 4 (Valuation Consensus)
+                                                _inputs_untouched = (
+                                                    is_latest_year
+                                                    and abs(user_eps - float(hist_eps)) < 0.02
+                                                    and abs(user_rev_ps - float(hist_rev_per_share)) < 0.05
+                                                    and abs(user_fcf_ps - float(hist_fcf_per_share)) < 0.05
+                                                    and abs(user_earn_growth - float(def_earn_g)) < 0.05
+                                                    and abs(user_rev_growth - float(def_rev_g)) < 0.05
+                                                )
+                                                if _inputs_untouched and valuations:
+                                                    if projection_years == 5:
+                                                        # Exact penny-for-penny parity with Tab 4 Valuation Consensus!
+                                                        hist_valuations = valuations
                                                     else:
-                                                        st.error(_acc_msg)
-
-                                                    # --- Accuracy bar chart ---
-                                                    model_names_chart = list(model_errors.keys())
-                                                    projected_prices_chart = [hist_models[m]['future_price'] for m in model_names_chart]
-                                                    errors_chart = [model_errors[m] for m in model_names_chart]
-
-                                                    fig_accuracy = go.Figure()
-                                                    bar_colors_chart = [
-                                                        '#10B981' if model_errors[m] <= TM_ACCURATE_MAX_ERR_PCT
-                                                        else ('#F59E0B' if model_errors[m] <= TM_ROUGH_MAX_ERR_PCT else '#F87171')
-                                                        for m in model_names_chart
-                                                    ]
-                                                    fig_accuracy.add_trace(go.Bar(
-                                                        x=model_names_chart,
-                                                        y=projected_prices_chart,
-                                                        name=f"Projected {projection_years}Y Price",
-                                                        marker_color=bar_colors_chart,
-                                                        text=[f"{cs()}{p:.1f}" for p in projected_prices_chart],
-                                                        textposition='outside',
-                                                        opacity=0.85,
-                                                    ))
-                                                    fig_accuracy.add_hline(
-                                                        y=actual_target_price,
-                                                        line_dash="solid",
-                                                        line_color="#F59E0B",
-                                                        line_width=3,
-                                                        annotation_text=f"  Actual ({actual_target_date}): {cs()}{actual_target_price:.2f}",
-                                                        annotation_position="top right",
-                                                        annotation_font=dict(color="#F59E0B", size=12)
+                                                        # Exact live inputs for the selected horizon + lock intrinsic_value to Tab 4
+                                                        hist_valuations = calculate_valuations(
+                                                            info, df_fin_a, avg_pe=float(avg_pe),
+                                                            growth_rate=float(growth_rate),
+                                                            discount_rate=float(discount_rate),
+                                                            years=projection_years,
+                                                            use_wacc=True,
+                                                            df_bs=df_bs_a,
+                                                            df_cf=df_cf_a,
+                                                            history=history,
+                                                        )
+                                                        for _mk, _mv in hist_valuations.items():
+                                                            if _mk != "_meta" and _mk in valuations and isinstance(_mv, dict) and isinstance(valuations[_mk], dict):
+                                                                _mv["intrinsic_value"] = valuations[_mk].get("intrinsic_value", _mv.get("intrinsic_value"))
+                                                else:
+                                                    hist_valuations = calculate_valuations(
+                                                        hist_info, hist_fin_df, avg_pe=user_exit_pe,
+                                                        growth_rate=user_earn_growth,
+                                                        discount_rate=discount_rate,
+                                                        years=projection_years,
+                                                        use_wacc=True,
+                                                        df_bs=hist_bs_df,
+                                                        df_cf=hist_cf_df,
+                                                        history=hist_price_slice,
                                                     )
-                                                    fig_accuracy.add_hline(
-                                                        y=hist_price,
-                                                        line_dash="dash",
-                                                        line_color="#94A3B8",
-                                                        line_width=2,
-                                                        annotation_text=f"  Starting Price ({selected_year}): {cs()}{hist_price:.2f}",
-                                                        annotation_position="bottom right",
-                                                        annotation_font=dict(color="#94A3B8", size=11)
-                                                    )
-                                                    fig_accuracy.update_layout(
-                                                        title=f"<b>Model Accuracy: Projected vs Actual Price ({selected_year}→{target_year})</b>",
-                                                        yaxis_title="Price",
-                                                        barmode='group',
-                                                        margin=dict(t=60, b=80, l=40, r=40),
-                                                        xaxis=dict(tickangle=-30),
-                                                    )
-                                                    st.plotly_chart(fig_accuracy, use_container_width=True)
 
-                                                    # --- Model accuracy ranking ---
-                                                    st.markdown("#### 🏆 Model Accuracy Ranking")
-                                                    sorted_models = sorted(model_errors.items(), key=lambda x: x[1])
-                                                    rank_rows = []
-                                                    for rank, (mname, err) in enumerate(sorted_models, 1):
-                                                        fp = hist_models[mname]['future_price']
-                                                        accuracy = max(0, 100 - err)
-                                                        medal = "🥇" if rank == 1 else ("🥈" if rank == 2 else ("🥉" if rank == 3 else f"#{rank}"))
-                                                        rank_rows.append({
-                                                            "Rank": medal,
+                                                hist_models = {k: v for k, v in hist_valuations.items() if k != '_meta'}
+
+                                                if hist_models and len(hist_models) >= 2:
+                                                    h_ivs = [v['intrinsic_value'] for v in hist_models.values()]
+                                                    h_fps = [v['future_price'] for v in hist_models.values()]
+
+                                                    avg_intrinsic = sum(h_ivs) / len(h_ivs)
+                                                    avg_target = sum(h_fps) / len(h_fps)
+
+                                                    st.markdown("---")
+                                                    st.subheader(tr("backtest_results_header").format(years=projection_years))
+
+                                                    # --- Summary metrics ---
+                                                    bm1, bm2, bm3, bm4 = st.columns(4)
+                                                    bm1.metric("📍 Starting Price", f"{cs()}{hist_price:.2f}", f"{selected_year}")
+                                                    bm2.metric("💎 Average Intrinsic Value", f"{cs()}{avg_intrinsic:.2f}")
+                                                    bm3.metric(f"🎯 Average {projection_years}Y Target", f"{cs()}{avg_target:.2f}")
+                                                    proj_cagr = ((avg_target / hist_price) ** (1 / projection_years) - 1) * 100 if hist_price > 0 and projection_years > 0 else 0
+                                                    bm4.metric("📈 Projected CAGR", f"{proj_cagr:.1f}%")
+
+                                                    st.markdown(
+                                                        tr("backtest_target_intrinsic").format(years=projection_years, avg_target=avg_target, avg_intrinsic=avg_intrinsic)
+                                                    )
+
+                                                    # Compare historic starting price to calculated intrinsic value
+                                                    diff_starting = ((hist_price - avg_intrinsic) / avg_intrinsic) * 100
+                                                    if hist_price < avg_intrinsic:
+                                                        st.info(tr("historic_price_undervalued_info").format(year=selected_year, price=hist_price, intrinsic=avg_intrinsic, pct=abs(diff_starting)))
+                                                    else:
+                                                        st.info(tr("historic_price_overvalued_info").format(year=selected_year, price=hist_price, intrinsic=avg_intrinsic, pct=abs(diff_starting)))
+
+                                                    # --- Find actual price at target year ---
+                                                    target_price_slice = history[history.index.year == target_year]
+                                                    actual_target_price = None
+                                                    actual_target_date = None
+                                                    if not target_price_slice.empty:
+                                                        actual_target_price = target_price_slice['Close'].iloc[-1]
+                                                        actual_target_date = target_price_slice.index[-1].strftime('%Y-%m-%d')
+
+                                                    # --- Full model results table ---
+                                                    st.markdown("---")
+                                                    st.markdown(f"### 📈 All Models — {projection_years}-Year Results")
+                                                    if actual_target_price is not None:
+                                                        st.caption(
+                                                            f"📌 Verdict thresholds: ✅ Accurate (|error| ≤ {TM_ACCURATE_MAX_ERR_PCT:.0f}%) · "
+                                                            f"🟡 Rough ({TM_ACCURATE_MAX_ERR_PCT:.0f}%–{TM_ROUGH_MAX_ERR_PCT:.0f}%) · "
+                                                            f"❌ Missed (> {TM_ROUGH_MAX_ERR_PCT:.0f}%)"
+                                                        )
+                                                    result_rows = []
+                                                    model_errors = {}  # for accuracy chart
+                                                    for mname, mdata in hist_models.items():
+                                                        fp = mdata['future_price']
+                                                        iv = mdata['intrinsic_value']
+                                                        proj_ret = ((fp / hist_price) - 1) * 100 if hist_price > 0 else 0
+                                                        row = {
                                                             "Model": mname,
-                                                            "Projected": f"{cs()}{fp:.2f}",
-                                                            "Error %": f"{err:.1f}%",
-                                                            "Accuracy Score": f"{accuracy:.0f}/100",
-                                                        })
-                                                    st.dataframe(pd.DataFrame(rank_rows).set_index("Rank"), use_container_width=True)
+                                                            "Projected Target": f"{cs()}{fp:.2f}",
+                                                            "Proj Return": f"{'▲' if proj_ret >= 0 else '▼'}{abs(proj_ret):.1f}%",
+                                                            "Intrinsic Value": f"{cs()}{iv:.2f}",
+                                                        }
+                                                        if actual_target_price is not None:
+                                                            err_pct = abs(fp - actual_target_price) / actual_target_price * 100
+                                                            accuracy = max(0.0, 100.0 - err_pct)
+                                                            verdict = time_machine_verdict(err_pct, lang=st.session_state.language)
+                                                            row["Actual Price"] = f"{cs()}{actual_target_price:.2f}"
+                                                            row["Error %"] = f"{err_pct:.1f}%"
+                                                            row["Accuracy"] = f"{accuracy:.0f}%"
+                                                            row["Verdict"] = verdict
+                                                            model_errors[mname] = err_pct
+                                                        result_rows.append(row)
 
-                                                    # --- Visual timeline ---
-                                                    with st.expander("📈 Visual Timeline: Price Path + Model Targets"):
-                                                        hist_range = history[(history.index.year >= selected_year - 1) & (history.index.year <= target_year + 1)]
-                                                        if not hist_range.empty:
-                                                            fig_timeline = go.Figure()
-                                                            fig_timeline.add_trace(go.Scatter(
-                                                                x=hist_range.index,
-                                                                y=hist_range['Close'],
-                                                                mode='lines',
-                                                                name='Actual Price',
-                                                                line=dict(color='#F59E0B', width=2.5),
-                                                                fill='tozeroy',
-                                                                fillcolor='rgba(245, 158, 11, 0.05)'
-                                                            ))
-                                                            colors_cycle = ['#10B981', '#3B82F6', '#8B5CF6', '#F87171', '#60A5FA', '#34D399', '#FBBF24', '#A78BFA', '#F472B6', '#2DD4BF']
-                                                            for i, (mname, mdata) in enumerate(hist_models.items()):
-                                                                fp = mdata['future_price']
-                                                                col = colors_cycle[i % len(colors_cycle)]
-                                                                fig_timeline.add_hline(
-                                                                    y=fp,
-                                                                    line_dash="dot",
-                                                                    line_color=col,
-                                                                    line_width=1.2,
-                                                                    annotation_text=f" {mname[:15]}: {cs()}{fp:.0f}",
-                                                                    annotation_position="right",
-                                                                    annotation_font=dict(color=col, size=8)
+                                                    result_df = pd.DataFrame(result_rows).set_index("Model")
+                                                    st.dataframe(result_df, use_container_width=True)
+
+                                                    # --- Accuracy chart (if actual price available) ---
+                                                    if actual_target_price is not None:
+                                                        st.markdown("---")
+                                                        st.subheader(tr("performance_at_target_year").format(year=target_year, date=actual_target_date))
+
+                                                        # Comparison metrics
+                                                        ap1, ap2, ap3, ap4 = st.columns(4)
+                                                        ap1.metric(tr("actual_closing_price_in_year").format(year=target_year), f"{cs()}{actual_target_price:.2f}")
+                                                        ap2.metric(tr("projected_target_price"), f"{cs()}{avg_target:.2f}")
+                                                        actual_cagr = ((actual_target_price / hist_price) ** (1 / projection_years) - 1) * 100 if hist_price > 0 and projection_years > 0 else 0
+                                                        ap3.metric("Actual CAGR", f"{actual_cagr:.1f}%")
+                                                        _avg_err_all = (sum(model_errors.values()) / len(model_errors)) if model_errors else 100.0
+                                                        _mean_acc_all = (sum(max(0.0, 100.0 - e) for e in model_errors.values()) / len(model_errors)) if model_errors else 0.0
+                                                        ap4.metric("Mean Model Accuracy", f"{_mean_acc_all:.1f}%", f"Avg Error {_avg_err_all:.1f}%", delta_color="off")
+
+                                                        # Text derived STRICTLY from computed Mean Accuracy % (never praises 0% accuracy!)
+                                                        _acc_sev, _acc_msg = time_machine_accuracy_summary(_mean_acc_all, lang=st.session_state.language)
+                                                        if _acc_sev == "success":
+                                                            st.success(_acc_msg)
+                                                        elif _acc_sev == "warning":
+                                                            st.warning(_acc_msg)
+                                                        else:
+                                                            st.error(_acc_msg)
+
+                                                        # --- Accuracy bar chart ---
+                                                        model_names_chart = list(model_errors.keys())
+                                                        projected_prices_chart = [hist_models[m]['future_price'] for m in model_names_chart]
+                                                        errors_chart = [model_errors[m] for m in model_names_chart]
+
+                                                        fig_accuracy = go.Figure()
+                                                        bar_colors_chart = [
+                                                            '#10B981' if model_errors[m] <= TM_ACCURATE_MAX_ERR_PCT
+                                                            else ('#F59E0B' if model_errors[m] <= TM_ROUGH_MAX_ERR_PCT else '#F87171')
+                                                            for m in model_names_chart
+                                                        ]
+                                                        fig_accuracy.add_trace(go.Bar(
+                                                            x=model_names_chart,
+                                                            y=projected_prices_chart,
+                                                            name=f"Projected {projection_years}Y Price",
+                                                            marker_color=bar_colors_chart,
+                                                            text=[f"{cs()}{p:.1f}" for p in projected_prices_chart],
+                                                            textposition='outside',
+                                                            opacity=0.85,
+                                                        ))
+                                                        fig_accuracy.add_hline(
+                                                            y=actual_target_price,
+                                                            line_dash="solid",
+                                                            line_color="#F59E0B",
+                                                            line_width=3,
+                                                            annotation_text=f"  Actual ({actual_target_date}): {cs()}{actual_target_price:.2f}",
+                                                            annotation_position="top right",
+                                                            annotation_font=dict(color="#F59E0B", size=12)
+                                                        )
+                                                        fig_accuracy.add_hline(
+                                                            y=hist_price,
+                                                            line_dash="dash",
+                                                            line_color="#94A3B8",
+                                                            line_width=2,
+                                                            annotation_text=f"  Starting Price ({selected_year}): {cs()}{hist_price:.2f}",
+                                                            annotation_position="bottom right",
+                                                            annotation_font=dict(color="#94A3B8", size=11)
+                                                        )
+                                                        fig_accuracy.update_layout(
+                                                            title=f"<b>Model Accuracy: Projected vs Actual Price ({selected_year}→{target_year})</b>",
+                                                            yaxis_title="Price",
+                                                            barmode='group',
+                                                            margin=dict(t=60, b=80, l=40, r=40),
+                                                            xaxis=dict(tickangle=-30),
+                                                        )
+                                                        st.plotly_chart(fig_accuracy, use_container_width=True)
+
+                                                        # --- Model accuracy ranking ---
+                                                        st.markdown("#### 🏆 Model Accuracy Ranking")
+                                                        sorted_models = sorted(model_errors.items(), key=lambda x: x[1])
+                                                        rank_rows = []
+                                                        for rank, (mname, err) in enumerate(sorted_models, 1):
+                                                            fp = hist_models[mname]['future_price']
+                                                            accuracy = max(0, 100 - err)
+                                                            medal = "🥇" if rank == 1 else ("🥈" if rank == 2 else ("🥉" if rank == 3 else f"#{rank}"))
+                                                            rank_rows.append({
+                                                                "Rank": medal,
+                                                                "Model": mname,
+                                                                "Projected": f"{cs()}{fp:.2f}",
+                                                                "Error %": f"{err:.1f}%",
+                                                                "Accuracy Score": f"{accuracy:.0f}/100",
+                                                            })
+                                                        st.dataframe(pd.DataFrame(rank_rows).set_index("Rank"), use_container_width=True)
+
+                                                        # --- Visual timeline ---
+                                                        with st.expander("📈 Visual Timeline: Price Path + Model Targets"):
+                                                            hist_range = history[(history.index.year >= selected_year - 1) & (history.index.year <= target_year + 1)]
+                                                            if not hist_range.empty:
+                                                                fig_timeline = go.Figure()
+                                                                fig_timeline.add_trace(go.Scatter(
+                                                                    x=hist_range.index,
+                                                                    y=hist_range['Close'],
+                                                                    mode='lines',
+                                                                    name='Actual Price',
+                                                                    line=dict(color='#F59E0B', width=2.5),
+                                                                    fill='tozeroy',
+                                                                    fillcolor='rgba(245, 158, 11, 0.05)'
+                                                                ))
+                                                                colors_cycle = ['#10B981', '#3B82F6', '#8B5CF6', '#F87171', '#60A5FA', '#34D399', '#FBBF24', '#A78BFA', '#F472B6', '#2DD4BF']
+                                                                for i, (mname, mdata) in enumerate(hist_models.items()):
+                                                                    fp = mdata['future_price']
+                                                                    col = colors_cycle[i % len(colors_cycle)]
+                                                                    fig_timeline.add_hline(
+                                                                        y=fp,
+                                                                        line_dash="dot",
+                                                                        line_color=col,
+                                                                        line_width=1.2,
+                                                                        annotation_text=f" {mname[:15]}: {cs()}{fp:.0f}",
+                                                                        annotation_position="right",
+                                                                        annotation_font=dict(color=col, size=8)
+                                                                    )
+                                                                fig_timeline.update_layout(
+                                                                    title=f"<b>Price Path: {selected_year} → {target_year}</b>",
+                                                                    xaxis_title="Date",
+                                                                    yaxis_title="Price",
+                                                                    margin=dict(t=50, b=20, l=40, r=200),
+                                                                    height=400
                                                                 )
-                                                            fig_timeline.update_layout(
-                                                                title=f"<b>Price Path: {selected_year} → {target_year}</b>",
-                                                                xaxis_title="Date",
-                                                                yaxis_title="Price",
-                                                                margin=dict(t=50, b=20, l=40, r=200),
-                                                                height=400
-                                                            )
-                                                            st.plotly_chart(fig_timeline, use_container_width=True)
+                                                                st.plotly_chart(fig_timeline, use_container_width=True)
+
+                                                    else:
+                                                        # Target year is in the future relative to historical series
+                                                        st.subheader(tr("performance_status_future").format(year=target_year))
+                                                        col_perf1, col_perf2 = st.columns(2)
+                                                        col_perf1.metric(tr("actual_price_today"), f"{cs()}{current_price:.2f}")
+                                                        col_perf2.metric(tr("projected_target_price_for_year").format(year=target_year), f"{cs()}{avg_target:.2f}")
+
+                                                        years_passed = current_year - selected_year
+                                                        if years_passed > 0:
+                                                            cagr_actual = ((current_price / hist_price) ** (1 / years_passed) - 1) * 100
+                                                            st.write(tr("actual_return_to_date").format(year=selected_year, cagr=cagr_actual, years=years_passed))
+                                                            diff_pct = ((current_price - avg_target) / avg_target) * 100
+                                                            if current_price >= avg_target:
+                                                                st.success(tr("note_already_trading_above").format(years=projection_years, pct=diff_pct))
+                                                            else:
+                                                                st.info(tr("info_below_projected_target").format(years=projection_years, pct=abs(diff_pct)))
+                                                        else:
+                                                            st.write(tr("selected_year_is_current").format(year=selected_year, years=projection_years))
+
+                                                    # --- Detailed table expander ---
+                                                    with st.expander(tr("show_detailed_table")):
+                                                        breakdown_data = []
+                                                        for name, val_data in hist_models.items():
+                                                            name_trans = translate_text(name) if st.session_state.language == "he" else name
+                                                            desc_trans = translate_text(val_data['description']) if st.session_state.language == "he" else val_data['description']
+                                                            breakdown_data.append({
+                                                                tr("valuation_model_column"): name_trans,
+                                                                tr("intrinsic_value_pv_column"): f"{cs()}{val_data['intrinsic_value']:.2f}",
+                                                                tr("target_price_fv_column").format(years=projection_years): f"{cs()}{val_data['future_price']:.2f}",
+                                                                tr("description_column"): desc_trans
+                                                            })
+                                                        st.table(pd.DataFrame(breakdown_data))
 
                                                 else:
-                                                    # Target year is in the future relative to historical series
-                                                    st.subheader(tr("performance_status_future").format(year=target_year))
-                                                    col_perf1, col_perf2 = st.columns(2)
-                                                    col_perf1.metric(tr("actual_price_today"), f"{cs()}{current_price:.2f}")
-                                                    col_perf2.metric(tr("projected_target_price_for_year").format(year=target_year), f"{cs()}{avg_target:.2f}")
-
-                                                    years_passed = current_year - selected_year
-                                                    if years_passed > 0:
-                                                        cagr_actual = ((current_price / hist_price) ** (1 / years_passed) - 1) * 100
-                                                        st.write(tr("actual_return_to_date").format(year=selected_year, cagr=cagr_actual, years=years_passed))
-                                                        diff_pct = ((current_price - avg_target) / avg_target) * 100
-                                                        if current_price >= avg_target:
-                                                            st.success(tr("note_already_trading_above").format(years=projection_years, pct=diff_pct))
-                                                        else:
-                                                            st.info(tr("info_below_projected_target").format(years=projection_years, pct=abs(diff_pct)))
-                                                    else:
-                                                        st.write(tr("selected_year_is_current").format(year=selected_year, years=projection_years))
-
-                                                # --- Detailed table expander ---
-                                                with st.expander(tr("show_detailed_table")):
-                                                    breakdown_data = []
-                                                    for name, val_data in hist_models.items():
-                                                        name_trans = translate_text(name) if st.session_state.language == "he" else name
-                                                        desc_trans = translate_text(val_data['description']) if st.session_state.language == "he" else val_data['description']
-                                                        breakdown_data.append({
-                                                            tr("valuation_model_column"): name_trans,
-                                                            tr("intrinsic_value_pv_column"): f"{cs()}{val_data['intrinsic_value']:.2f}",
-                                                            tr("target_price_fv_column").format(years=projection_years): f"{cs()}{val_data['future_price']:.2f}",
-                                                            tr("description_column"): desc_trans
-                                                        })
-                                                    st.table(pd.DataFrame(breakdown_data))
-
+                                                    st.error(tr("error_not_enough_historical_valuation"))
                                             else:
-                                                st.error(tr("error_not_enough_historical_valuation"))
-                                        else:
-                                            st.error(tr("error_could_not_find_historical_price"))
+                                                st.error(tr("error_could_not_find_historical_price"))
+                                    commit_slot_key("_rendered_tm_yr_key", _tm_yr_key)
                                 else:
                                     st.warning(tr("warning_not_enough_historical_data"))
                             else:
@@ -10598,7 +10675,8 @@ with _app_page_slot.container():
                             render_manual_valuation_calculator(info, df_fin_a, ticker_input, df_fin_q=df_fin_q, synced_proj=_synced_proj_out)
                     commit_slot_key("_rendered_dash_section_key", _dash_sec_key)
 
-                else:
+            else:
+                with slot_container(_dash_body, slot_container_key("mlx_dash", ticker_input)):
                     st.error(tr("error_failed_retrieve_data"))
 
 

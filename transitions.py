@@ -12,6 +12,7 @@ Every view, ticker, and section change passes through this module:
 from __future__ import annotations
 
 import html as _html
+import re as _re
 from typing import Any, Callable, Optional
 
 import streamlit as st
@@ -26,12 +27,32 @@ def view_key(page: str, ticker: str = "", section: str = "") -> str:
     return f"{p}|{t}|{s}"
 
 
+def slot_container_key(prefix: str, *parts: Any) -> str:
+    """
+    Deterministic, Streamlit-safe container key (forces React atomic unmount/mount
+    whenever page, ticker, section, or year changes — structurally preventing mixed-state DOM).
+    """
+    raw = "_".join(str(p or "").strip().lower() for p in parts if str(p or "").strip())
+    clean = _re.sub(r"[^a-z0-9_]+", "_", raw).strip("_") or "default"
+    return f"{prefix}_{clean}"
+
+
+def slot_container(slot: Any, key: str) -> Any:
+    """Open a keyed container inside `slot` (with graceful fallback on older Streamlit builds)."""
+    try:
+        return slot.container(key=key)
+    except TypeError:
+        return slot.container()
+
+
 def inject_transition_css() -> None:
-    """Inject shared transition, skeleton, header-card, and running-veil CSS once at top of every run."""
+    """Inject early dark background, shared transition, skeleton, header-card, and stale-shimmer CSS."""
     st.markdown(
         (
             "<style>"
-            "@keyframes moatlyxPulse{0%{opacity:0.42;}50%{opacity:0.86;}100%{opacity:0.42;}}"
+            "html,body,.stApp,[data-testid='stAppViewContainer'],[data-testid='stMain'],.main{"
+            "background-color:#131722 !important;color:#d1d4dc;}"
+            "@keyframes moatlyxPulse{0%{opacity:0.46;}50%{opacity:0.90;}100%{opacity:0.46;}}"
             ".mlx-skel-box{background:linear-gradient(90deg,#1a1f2e 25%,#242b3d 50%,#1a1f2e 75%);"
             "border:1px solid rgba(148,163,184,0.12);border-radius:12px;animation:moatlyxPulse 1.25s ease-in-out infinite;}"
             ".mlx-skel-banner{display:flex;align-items:center;gap:12px;padding:14px 18px;border-radius:12px;"
@@ -50,10 +71,23 @@ def inject_transition_css() -> None:
             ".mlx-tape-track{display:inline-flex;align-items:center;white-space:nowrap;will-change:transform;"
             "animation:mlxTapeScroll 38s linear infinite;font-family:'Outfit','Rubik',sans-serif;font-size:13px;font-weight:700;}"
             ".mlx-tape-viewport:hover .mlx-tape-track{animation-play-state:paused;}"
-            "/* Running-state safety veil: visually hide stale prior-view containers & block clicks during active reruns */"
-            "[data-testid='stMain'] [data-stale='true'],"
-            "[data-testid='stMainBlockContainer'] [data-stale='true']{"
-            "opacity:0 !important;pointer-events:none !important;transition:opacity 0.08s ease !important;}"
+            "/* Frame-0 stale protection: hide stale content AND paint an animated skeleton shimmer instead of a blank void */"
+            "[data-testid='stMain'] [data-stale='true']:not([class*='st-key-mlx_']){"
+            "visibility:hidden !important;pointer-events:none !important;}"
+            "[class*='st-key-mlx_'][data-stale='true']:not(:has(.mlx-skel-banner)),"
+            "[class*='st-key-mlx_']:has(> [data-testid='stVerticalBlock'] > [data-stale='true']):not(:has(.mlx-skel-banner)){"
+            "position:relative !important;min-height:240px !important;}"
+            "[class*='st-key-mlx_'][data-stale='true']:not(:has(.mlx-skel-banner)) > *,"
+            "[class*='st-key-mlx_']:has(> [data-testid='stVerticalBlock'] > [data-stale='true']):not(:has(.mlx-skel-banner)) > *{"
+            "visibility:hidden !important;pointer-events:none !important;}"
+            "[class*='st-key-mlx_'][data-stale='true']:not(:has(.mlx-skel-banner))::before,"
+            "[class*='st-key-mlx_']:has(> [data-testid='stVerticalBlock'] > [data-stale='true']):not(:has(.mlx-skel-banner))::before{"
+            "content:'⏳ Loading updated view...';position:absolute;top:0;left:0;right:0;height:210px;z-index:60;"
+            "visibility:visible !important;opacity:1 !important;display:flex;align-items:flex-start;padding:18px 20px;"
+            "color:#93c5fd;font-weight:700;font-size:0.95rem;border-radius:12px;"
+            "border:1px solid rgba(41,98,255,0.34);"
+            "background:linear-gradient(90deg,#1a1f2e 25%,#242b3d 50%,#1a1f2e 75%);"
+            "animation:moatlyxPulse 1.25s ease-in-out infinite;pointer-events:none;}"
             "</style>"
         ),
         unsafe_allow_html=True,
@@ -102,7 +136,7 @@ def skeleton_body_html(label: str = "") -> str:
     )
 
 
-def scroll_to_top_once(key: str) -> None:
+def scroll_to_top_once(key: str, slot: Any = None) -> None:
     """Scroll all Streamlit scroll containers to top ONCE whenever `key` changes."""
     if not key:
         return
@@ -110,30 +144,32 @@ def scroll_to_top_once(key: str) -> None:
         return
     st.session_state["_last_scroll_key"] = key
     safe_key_js = _html.escape(key).replace("'", "")
-    components.html(
-        (
-            f"<!-- scroll:{safe_key_js} -->"
-            "<script>"
-            "(function(){"
-            "function _stTop(){"
-            "try{"
-            "window.parent.scrollTo({top:0,left:0,behavior:'instant'});"
-            "var sels=['section.main','[data-testid=\"stAppViewContainer\"]','[data-testid=\"stMain\"]','.stMainBlockContainer','.main'];"
-            "for(var i=0;i<sels.length;i++){"
-            "var els=window.parent.document.querySelectorAll(sels[i]);"
-            "for(var j=0;j<els.length;j++){els[j].scrollTop=0;}"
-            "}"
-            "}catch(e){}"
-            "}"
-            "_stTop();"
-            "requestAnimationFrame(_stTop);"
-            "setTimeout(_stTop,60);"
-            "setTimeout(_stTop,180);"
-            "})();"
-            "</script>"
-        ),
-        height=0,
+    _js_html = (
+        f"<!-- scroll:{safe_key_js} -->"
+        "<script>"
+        "(function(){"
+        "function _stTop(){"
+        "try{"
+        "window.parent.scrollTo({top:0,left:0,behavior:'instant'});"
+        "var sels=['section.main','[data-testid=\"stAppViewContainer\"]','[data-testid=\"stMain\"]','.stMainBlockContainer','.main'];"
+        "for(var i=0;i<sels.length;i++){"
+        "var els=window.parent.document.querySelectorAll(sels[i]);"
+        "for(var j=0;j<els.length;j++){els[j].scrollTop=0;}"
+        "}"
+        "}catch(e){}"
+        "}"
+        "_stTop();"
+        "requestAnimationFrame(_stTop);"
+        "setTimeout(_stTop,60);"
+        "setTimeout(_stTop,180);"
+        "})();"
+        "</script>"
     )
+    if slot is not None:
+        with slot.container():
+            components.html(_js_html, height=0)
+    else:
+        components.html(_js_html, height=0)
 
 
 def build_company_header_html(
@@ -251,6 +287,7 @@ def begin_slot_transition(
     *,
     include_header: bool = True,
     scroll: bool = True,
+    scroll_slot: Any = None,
 ) -> bool:
     """
     Atomically clear `slot` and display a skeleton whenever `key` differs from session_state[state_key_name].
@@ -261,7 +298,7 @@ def begin_slot_transition(
         skel = (skeleton_header_html(title, subtitle) + skeleton_body_html()) if include_header else skeleton_body_html(title)
         slot.markdown(skel, unsafe_allow_html=True)
         if scroll:
-            scroll_to_top_once(key)
+            scroll_to_top_once(key, slot=scroll_slot)
     return changed
 
 
