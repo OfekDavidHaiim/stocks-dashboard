@@ -8,18 +8,26 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 logging.getLogger("urllib3").setLevel(logging.CRITICAL)
 
+import os
+import re
+import json
+import concurrent.futures
 import streamlit as st
 import streamlit.components.v1 as components
+
+_early_icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "moatlyx_icon.png")
+st.set_page_config(
+    page_title="Moatlyx — Institutional Stock Analytics",
+    page_icon=_early_icon_path if os.path.exists(_early_icon_path) else "🏰",
+    layout="wide",
+)
+
 import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import urllib.parse
 import requests
-import os
-import re
-import json
-import concurrent.futures
 
 from advanced_charts import (
     create_sankey_income_statement,
@@ -667,33 +675,23 @@ def _load_moatlyx_asset_b64(filename: str) -> str:
 
 
 # --- Sidebar Top Brand Header (above Country selector) ---
+# Inline base64 for the tiny 12KB brand icon so it renders instantaneously on frame 0 (never an empty square while loading!)
+_b64_logo = _load_moatlyx_asset_b64("moatlyx_icon.png")
 _static_icon_exists = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "moatlyx_icon.png"))
-_sidebar_icon_src = "/app/static/moatlyx_icon.png" if _static_icon_exists else (f"data:image/png;base64,{_load_moatlyx_asset_b64('moatlyx_icon.png')}" if _load_moatlyx_asset_b64("moatlyx_icon.png") else "")
+_sidebar_icon_src = f"data:image/png;base64,{_b64_logo}" if _b64_logo else ("/app/static/moatlyx_icon.png" if _static_icon_exists else "")
 if _sidebar_icon_src:
     st.sidebar.markdown(
-        f"""
-        <div dir="ltr" style="
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 4px 2px 14px 2px;
-            margin-top: -18px;
-            margin-bottom: 14px;
-            border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-        ">
-            <img src="{_sidebar_icon_src}" alt="Moatlyx"
-                 style="width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex-shrink: 0;
-                        border: 1px solid rgba(41, 98, 255, 0.35); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);" />
-            <div style="display: flex; flex-direction: column; justify-content: center; text-align: left;">
-                <div style="font-family: 'Outfit', sans-serif; font-size: 19px; font-weight: 800; color: #f8fafc; letter-spacing: 1.6px; line-height: 1.15;">
-                    MOATLYX
-                </div>
-                <div style="font-family: 'Outfit', sans-serif; font-size: 9.5px; font-weight: 600; color: #94a3b8; letter-spacing: 0.7px; text-transform: uppercase; margin-top: 3px; line-height: 1.25;">
-                    SEE THE MOAT. OWN THE VALUE.
-                </div>
-            </div>
-        </div>
-        """,
+        (
+            '<div dir="ltr" style="display:flex;align-items:center;gap:12px;padding:4px 2px 14px 2px;'
+            'margin-top:-18px;margin-bottom:14px;border-bottom:1px solid rgba(148,163,184,0.18);">'
+            '<div class="mlx-logo-box" style="width:48px;height:48px;min-width:48px;min-height:48px;">'
+            f'<img src="{_sidebar_icon_src}" alt="Moatlyx" width="48" height="48" '
+            'style="width:48px;height:48px;object-fit:cover;display:block;" /></div>'
+            '<div style="display:flex;flex-direction:column;justify-content:center;text-align:left;">'
+            '<div style="font-family:Outfit,sans-serif;font-size:19px;font-weight:800;color:#f8fafc;letter-spacing:1.6px;line-height:1.15;">MOATLYX</div>'
+            '<div style="font-family:Outfit,sans-serif;font-size:9.5px;font-weight:600;color:#94a3b8;letter-spacing:0.7px;text-transform:uppercase;margin-top:3px;line-height:1.25;">SEE THE MOAT. OWN THE VALUE.</div>'
+            '</div></div>'
+        ),
         unsafe_allow_html=True,
     )
 else:
@@ -1980,7 +1978,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
         )
 
     # ─── P/E Multiples ────────────────────────────────────────────────────────
-    st.markdown(f"### {lbl('📊 Valuation Multiples (P/E)', '📊 מכפילי הערכה (P/E)')}")
+    st.markdown(f"### {lbl('📈 Valuation Multiples (P/E)', '📈 מכפילי הערכה (P/E)')}")
     low_default  = max(int(round(trailing_pe * 0.75)), 8)
     base_default = max(int(round(trailing_pe)), 12)
     high_default = max(int(round(trailing_pe * 1.35)), 15)
@@ -1990,7 +1988,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
         st.markdown(f"<p style='color:#F87171;font-weight:bold'>🐻 {lbl('Low (Bear)', 'נמוך / פסימי')}</p>", unsafe_allow_html=True)
         inp_pe_low = st.number_input("", min_value=1, value=low_default, step=1, key=f"mval_pe_low_{_k}", label_visibility="collapsed")
     with pm2:
-        st.markdown(f"<p style='color:#60A5FA;font-weight:bold'>📊 {lbl('Base (Neutral)', 'בסיס / ניטרלי')}</p>", unsafe_allow_html=True)
+        st.markdown(f"<p style='color:#60A5FA;font-weight:bold'>📈 {lbl('Base (Neutral)', 'בסיס / ניטרלי')}</p>", unsafe_allow_html=True)
         inp_pe_base = st.number_input("", min_value=1, value=base_default, step=1, key=f"mval_pe_base_{_k}", label_visibility="collapsed")
     with pm3:
         st.markdown(f"<p style='color:#34D399;font-weight:bold'>🐂 {lbl('High (Bull)', 'גבוה / אופטימי')}</p>", unsafe_allow_html=True)
@@ -2088,7 +2086,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
 
     sc1, sc2, sc3 = st.columns(3)
     scenario_card(lbl("🐻 Bear Valuation", "🐻 תרחיש פסימי"), "#F87171", "🐻", bear_res, sc1)
-    scenario_card(lbl("📊 Base Valuation", "📊 תרחיש ניטרלי"), "#60A5FA", "📊", base_res, sc2)
+    scenario_card(lbl("📈 Base Valuation", "📈 תרחיש ניטרלי"), "#60A5FA", "📈", base_res, sc2)
     scenario_card(lbl("🐂 Bull Valuation", "🐂 תרחיש אופטימי"), "#34D399", "🐂", bull_res, sc3)
 
     # ─── Scenario Comparison Chart ────────────────────────────────────────────
@@ -2124,7 +2122,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
     # ─── Summary Table ────────────────────────────────────────────────────────
     summary_data = [
         {lbl("Scenario","תרחיש"): lbl("🐻 Bear","🐻 פסימי"),   lbl("P/E","P/E"): f"{inp_pe_low}x",  lbl("Target Price","מחיר יעד"): f"{sym_cur}{bear_res['target_price']:.2f}", lbl("Market Cap","שווי שוק"): f"{sym_cur}{bear_res['market_cap_b']:.1f}B", lbl("Upside","פוטנציאל"): f"{bear_res['upside']:+.1f}%", lbl("CAGR","CAGR"): f"{bear_res['cagr']:.1f}%"},
-        {lbl("Scenario","תרחיש"): lbl("📊 Base","📊 ניטרלי"),  lbl("P/E","P/E"): f"{inp_pe_base}x", lbl("Target Price","מחיר יעד"): f"{sym_cur}{base_res['target_price']:.2f}", lbl("Market Cap","שווי שוק"): f"{sym_cur}{base_res['market_cap_b']:.1f}B", lbl("Upside","פוטנציאל"): f"{base_res['upside']:+.1f}%", lbl("CAGR","CAGR"): f"{base_res['cagr']:.1f}%"},
+        {lbl("Scenario","תרחיש"): lbl("📈 Base","📈 ניטרלי"),  lbl("P/E","P/E"): f"{inp_pe_base}x", lbl("Target Price","מחיר יעד"): f"{sym_cur}{base_res['target_price']:.2f}", lbl("Market Cap","שווי שוק"): f"{sym_cur}{base_res['market_cap_b']:.1f}B", lbl("Upside","פוטנציאל"): f"{base_res['upside']:+.1f}%", lbl("CAGR","CAGR"): f"{base_res['cagr']:.1f}%"},
         {lbl("Scenario","תרחיש"): lbl("🐂 Bull","🐂 אופטימי"), lbl("P/E","P/E"): f"{inp_pe_high}x", lbl("Target Price","מחיר יעד"): f"{sym_cur}{bull_res['target_price']:.2f}", lbl("Market Cap","שווי שוק"): f"{sym_cur}{bull_res['market_cap_b']:.1f}B", lbl("Upside","פוטנציאל"): f"{bull_res['upside']:+.1f}%", lbl("CAGR","CAGR"): f"{bull_res['cagr']:.1f}%"},
     ]
     st.dataframe(pd.DataFrame(summary_data), use_container_width=True, hide_index=True)
@@ -2170,29 +2168,30 @@ def render_ticker_tape():
     tape_data = get_ticker_tape_prices()
     if not tape_data:
         return
-    
+
     _tape_hhmm = pd.Timestamp.utcnow().strftime("%H:%M UTC")
     html_items = []
     for item in tape_data:
         color = "#089981" if item['change'] >= 0 else "#f23645"
         sign = "+" if item['change'] >= 0 else ""
         html_items.append(
-            f'<span style="color: #ffffff; margin-left: 30px;">{item["ticker"]}</span> &nbsp;'
-            f'<span style="color: #d1d4dc;">{item["symbol"]}{item["price"]:.2f}</span> &nbsp;'
-            f'<span style="color: {color};">{sign}{item["change"]:.2f}%</span>'
+            f'<span style="display:inline-flex;align-items:center;gap:6px;margin-right:26px;">'
+            f'<span style="color:#ffffff;">{item["ticker"]}</span>'
+            f'<span style="color:#d1d4dc;">{item["symbol"]}{item["price"]:.2f}</span>'
+            f'<span style="color:{color};">{sign}{item["change"]:.2f}%</span>'
+            f'</span>'
         )
-    
-    joined_items = " &nbsp;&nbsp;|&nbsp;&nbsp; ".join(html_items)
-    
+
+    one_loop = "".join(html_items)
+    # Duplicate track seamlessly so CSS animation starts ALREADY populated at translateX(0) — never visually empty!
     st.markdown(
-        f'<div style="display:flex;align-items:center;gap:10px;background-color:#1c2030;border:1px solid #2a2e39;'
+        f'<div style="display:flex;align-items:center;gap:12px;background-color:#1c2030;border:1px solid #2a2e39;'
         f'border-radius:8px;padding:7px 14px;margin-bottom:18px;box-shadow:0 4px 6px rgba(0,0,0,0.15);overflow:hidden;">'
         f'<span style="background:rgba(16,185,129,0.14);color:#34d399;border:1px solid rgba(16,185,129,0.38);'
         f'border-radius:5px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;flex-shrink:0;" '
         f'title="Live Yahoo market feed">🟢 Live · {_tape_hhmm}</span>'
-        f'<marquee scrollamount="4" scrolldelay="20" direction="left" onmouseover="this.stop();" onmouseout="this.start();" '
-        f'style="font-family:Outfit,Rubik,sans-serif;font-size:13px;font-weight:bold;vertical-align:middle;flex:1;">'
-        f'{joined_items}</marquee></div>',
+        f'<div class="mlx-tape-viewport"><div class="mlx-tape-track">{one_loop}{one_loop}</div></div>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
@@ -6767,7 +6766,7 @@ def _get_screener_universe() -> list:
 
 
 # ── 15-Metric Financial Statements Weights (Sum = 1.00) ───────────────────────
-# Covers every metric in Tab 2 (📊 Financial Statements):
+# Covers every metric in Tab 2 (📈 Financial Statements):
 # Group A: Income Statement Metrics (55% total)
 # Group B: Cash Flow & Balance Sheet Metrics (45% total)
 METRIC_WEIGHTS = {
@@ -7403,7 +7402,7 @@ def run_screener_scan(progress_bar=None, status_text=None, max_workers: int = 20
             try:
                 status_text.markdown(
                     f'<span style="color:#848e9c;font-size:13px;">'
-                    f'📊 Scanning S&P 500 & NASDAQ Financial Statements: <b>{sym}</b>&nbsp;({completed}/{total})'
+                    f'📈 Scanning S&P 500 & NASDAQ Financial Statements: <b>{sym}</b>&nbsp;({completed}/{total})'
                     f'</span>',
                     unsafe_allow_html=True
                 )
@@ -7478,24 +7477,16 @@ def load_screener_cache():
     return None
 
 
-_moatlyx_icon_path = _get_moatlyx_asset_path("moatlyx_icon.png")
-st.set_page_config(
-    page_title="Moatlyx — Institutional Stock Analytics",
-    page_icon=_moatlyx_icon_path if os.path.exists(_moatlyx_icon_path) else "🏰",
-    layout="wide",
-)
-
-
-# --- Sidebar Navigation ---
+# --- Sidebar Navigation (all 6 views carry crisp icons) ---
 st.sidebar.title(tr("navigation"))
 pages = ["Market Pulse", "Dashboard", "Compare", "Watchlist", "Portfolio", "Screener"]
 page_format_func = lambda x: (
     ("🌐 Market Pulse" if st.session_state.language == "en" else "🌐 דופק השוק (Market Pulse)") if x == "Market Pulse" else
-    tr("dashboard") if x == "Dashboard" else
-    tr("compare_stocks") if x == "Compare" else
-    tr("watchlist") if x == "Watchlist" else
-    tr("screener") if x == "Screener" else
-    tr("portfolio")
+    (f"📈 {tr('dashboard')}" if not str(tr("dashboard")).startswith(("📈", "🏰", "🌐")) else tr("dashboard")) if x == "Dashboard" else
+    (f"⚖️ {tr('compare_stocks')}" if not str(tr("compare_stocks")).startswith("⚖") else tr("compare_stocks")) if x == "Compare" else
+    (f"⭐ {tr('watchlist')}" if not str(tr("watchlist")).startswith("⭐") else tr("watchlist")) if x == "Watchlist" else
+    (f"💼 {tr('portfolio')}" if not str(tr("portfolio")).startswith("💼") else tr("portfolio")) if x == "Portfolio" else
+    (f"🏆 {tr('screener')}" if not str(tr("screener")).startswith("🏆") else tr("screener"))
 )
 def _on_sidebar_nav_change():
     st.session_state.page_selector = st.session_state._sidebar_nav_radio
@@ -7519,36 +7510,54 @@ _disc_txt = (
     else "For research & educational purposes only · Not financial advice"
 )
 st.sidebar.markdown(
-    f"""
-    <div style="margin-top: 24px; padding-top: 12px; border-top: 1px solid rgba(148,163,184,0.14);
-                font-size: 10.5px; color: #64748b; line-height: 1.45;">
-        <b style="color:#94a3b8;">Moatlyx</b> · moatlyx.com<br/>
-        {_disc_txt}
-    </div>
-    """,
+    f'<div style="margin-top:24px;padding-top:12px;border-top:1px solid rgba(148,163,184,0.14);font-size:10.5px;color:#64748b;line-height:1.45;"><b style="color:#94a3b8;">Moatlyx</b> · moatlyx.com<br/>{_disc_txt}</div>',
     unsafe_allow_html=True,
 )
 
 # Sync URL query params
 _sync_query_params()
 
-# Render top ticker tape
+# Render top ticker tape (instant CSS track)
 render_ticker_tape()
 
-# === CENTRAL TRANSITION SLOT (Stage 3 P0-1) ===
-# Fixed page slot: switching ANY top-level view atomically clears the entire previous view BEFORE loading new data.
+# === CENTRAL TRANSITION SLOT (Stage 4 P0-1) ===
+# Fixed page slot: switching ANY top-level view (Sidebar, direct URL, refresh) atomically displays skeleton FIRST,
+# prefetches that view's primary data WHILE skeleton is visible, and only then swaps to the rendered view!
 _app_page_slot = st.empty()
-_active_page_key = view_key(st.session_state.page_selector, "", "")
+_active_page_key = view_key(
+    st.session_state.page_selector,
+    st.session_state.selected_ticker if st.session_state.page_selector == "Dashboard" else "",
+    st.session_state.get("_saved_dash_tab", "tab1") if st.session_state.page_selector == "Dashboard" else "",
+)
+_active_top_key = view_key(st.session_state.page_selector, "", "")
 _page_disp_title = page_format_func(st.session_state.page_selector)
-begin_slot_transition(
+_page_transitioned = begin_slot_transition(
     _app_page_slot,
     "_rendered_page_key",
-    _active_page_key,
+    _active_top_key,
     _page_disp_title,
-    subtitle="Loading view...",
+    subtitle="Fetching live market & financial data...",
     include_header=True,
     scroll=True,
 )
+if _page_transitioned:
+    try:
+        _p_cur = st.session_state.page_selector
+        if _p_cur == "Dashboard" and st.session_state.selected_ticker:
+            fetch_financial_data(st.session_state.selected_ticker)
+        elif _p_cur == "Compare":
+            _pt1 = st.session_state.get("_compare_t1_val") or st.session_state.selected_ticker
+            _pt2 = st.session_state.get("_compare_t2_val") or ("AAPL" if _pt1 != "AAPL" else "NVDA")
+            if _pt1:
+                fetch_financial_data(_pt1)
+            if _pt2:
+                fetch_financial_data(_pt2)
+        elif _p_cur == "Screener":
+            _sc_pre = load_screener_cache()
+            if _sc_pre and _sc_pre.get("top_20"):
+                fetch_live_spot_prices_batch(tuple(str(s.get("ticker", "")).upper() for s in _sc_pre["top_20"][:5] if s.get("ticker")))
+    except Exception:
+        pass
 
 with _app_page_slot.container():
     # ==========================================
@@ -7558,7 +7567,8 @@ with _app_page_slot.container():
         if _sidebar_icon_src:
             st.markdown(
                 f'<div style="display:flex;align-items:center;gap:14px;margin-bottom:6px;">'
-                f'<img src="{_sidebar_icon_src}" alt="Moatlyx" style="width:44px;height:44px;border-radius:10px;border:1px solid rgba(41,98,255,0.4);" />'
+                f'<div class="mlx-logo-box" style="width:44px;height:44px;min-width:44px;min-height:44px;">'
+                f'<img src="{_sidebar_icon_src}" alt="Moatlyx" width="44" height="44" style="width:44px;height:44px;object-fit:cover;display:block;" /></div>'
                 f'<h1 style="margin:0;padding:0;font-size:2.1rem;font-weight:800;line-height:1.15;">{tr("page_title")}</h1>'
                 f'</div>',
                 unsafe_allow_html=True,
@@ -8119,9 +8129,10 @@ with _app_page_slot.container():
                     st.markdown("<hr style='margin: 6px 0 14px 0; border-color: rgba(148,163,184,0.16);'/>", unsafe_allow_html=True)
 
                     # Fixed Dashboard section slot: switching between ANY of the 9 sections clears old tab DOM atomically
+                    # and prefetches that section's data WHILE the skeleton is visibly displayed!
                     _dash_section_slot = st.empty()
                     _dash_sec_key = view_key("Dashboard", ticker_input, _active_dash_tab)
-                    begin_slot_transition(
+                    _sec_transitioned = begin_slot_transition(
                         _dash_section_slot,
                         "_rendered_dash_section_key",
                         _dash_sec_key,
@@ -8129,6 +8140,20 @@ with _app_page_slot.container():
                         include_header=False,
                         scroll=True,
                     )
+                    if _sec_transitioned:
+                        try:
+                            if _active_dash_tab == "tab1":
+                                fetch_earnings_surprise_data(ticker_input)
+                            elif _active_dash_tab == "tab6":
+                                _r_sec = info.get("sector", "")
+                                _r_ind = info.get("industry", "")
+                                if (_r_ind and _r_ind in INDUSTRY_ETF_MAP) or (_r_sec and _r_sec in SECTOR_ETF_MAP):
+                                    get_sector_sentiment_data(ticker_input, _r_sec, _r_ind)
+                                fetch_stock_news(ticker_input, limit=16)
+                            elif _active_dash_tab == "tab8":
+                                _fetch_openinsider_transactions(ticker_input)
+                        except Exception:
+                            pass
 
                     with _dash_section_slot.container():
                         # ==========================================
@@ -8967,7 +8992,7 @@ with _app_page_slot.container():
                                             unsafe_allow_html=True)
 
                             st.markdown("---")
-                            with st.expander("📊 " + get_label("Historical Financial Ratios (10-Year Table)")):
+                            with st.expander("📈 " + get_label("Historical Financial Ratios (10-Year Table)")):
                                 years_in_both = sorted(list(set(df_fin_a.index).intersection(set(df_bs_a.index))), reverse=True)
                                 if years_in_both:
                                     ratios_rows = []
@@ -9252,7 +9277,7 @@ with _app_page_slot.container():
                                     mc4.metric(tr("consensus_margin_safety"), f"{margin_of_safety:+.2f}%", "▲ " + tr("undervalued"), help=_mos_help)
                                 else:
                                     mc4.metric(tr("consensus_margin_safety"), f"{margin_of_safety:+.2f}%", "▼ " + tr("overvalued_sign"), delta_color="inverse", help=_mos_help)
-                                bull_lbl = "📊 מודלים חיוביים" if is_he_tab4 else "📊 Bullish Models"
+                                bull_lbl = "📈 מודלים חיוביים" if is_he_tab4 else "📈 Bullish Models"
                                 mc5.metric(bull_lbl, f"{bullish_count} / {len(val_models)}")
                                 mc6.metric(tr("consensus_cagr"), f"{consensus_cagr:.2f}%")
 
@@ -9333,9 +9358,9 @@ with _app_page_slot.container():
 
                                 with details_col:
                                     _tbl_hdr_t4 = (
-                                        f"📊 מודלי הערכת שווי — היום מול יעד ל-{val_years} שנים"
+                                        f"📈 מודלי הערכת שווי — היום מול יעד ל-{val_years} שנים"
                                         if is_he_tab4
-                                        else f"📊 Valuation Models — Today vs {val_years}Y Target"
+                                        else f"📈 Valuation Models — Today vs {val_years}Y Target"
                                     )
                                     st.subheader(_tbl_hdr_t4)
                                     # Full sortable model table (column headers strictly match data horizon: Today vs 5Y Target)
@@ -9727,7 +9752,7 @@ with _app_page_slot.container():
 
                                                 # --- Full model results table ---
                                                 st.markdown("---")
-                                                st.markdown(f"### 📊 All Models — {projection_years}-Year Results")
+                                                st.markdown(f"### 📈 All Models — {projection_years}-Year Results")
                                                 result_rows = []
                                                 model_errors = {}  # for accuracy chart
                                                 for mname, mdata in hist_models.items():
@@ -11246,7 +11271,7 @@ with _app_page_slot.container():
         
             if has_assets or has_pl:
                 st.markdown("---")
-                st.markdown(f"### 📊 {tr('portfolio_visual_analysis')}")
+                st.markdown(f"### 📈 {tr('portfolio_visual_analysis')}")
             
                 if has_assets:
                     col_vis1, col_vis2 = st.columns(2)
@@ -11969,7 +11994,7 @@ with _app_page_slot.container():
         }
         _sector_names = sorted(by_sector.keys())
         _tab_labels   = [_overall_label] + [
-            f"{_sector_emoji.get(s, '📊')} {s}"
+            f"{_sector_emoji.get(s, '📈')} {s}"
             for s in _sector_names
         ]
 
@@ -12004,7 +12029,7 @@ with _app_page_slot.container():
         # ── Score methodology explainer ────────────────────────────────────────────
         with st.expander("ℹ️ כיצד מחושב הציון הפיננסי (15 מדדי Financial Statements)" if _is_he else "ℹ️ How the 15-Metric Financial Statements Score is Calculated", expanded=False):
             st.markdown("""
-        **הציון המשוקלל (0–100)** מדרג את כל מניות ה-**S&P 500** וה-**NASDAQ** לפי אחוזונים (Percentile Ranking) על פני **כל 15 המדדים של 📊 Financial Statements**:
+        **הציון המשוקלל (0–100)** מדרג את כל מניות ה-**S&P 500** וה-**NASDAQ** לפי אחוזונים (Percentile Ranking) על פני **כל 15 המדדים של 📈 Financial Statements**:
 
         #### 📈 קבוצה א': מדדי דוח רווח והפסד (Income Statement Metrics — 55% מהציון)
         | # | מדד פיננסי | משקל | שיטת דירוג |
@@ -12054,4 +12079,4 @@ with _app_page_slot.container():
         if not exists():
             sys.argv = ["streamlit", "run", __file__]
             sys.exit(stcli.main())
-commit_slot_key('_rendered_page_key', _active_page_key)
+    commit_slot_key("_rendered_page_key", _active_top_key)
