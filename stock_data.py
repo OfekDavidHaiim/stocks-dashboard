@@ -2386,14 +2386,14 @@ def render_ticker_tape():
         )
 
     one_loop = "".join(html_items)
-    # Duplicate track seamlessly so CSS animation starts ALREADY populated at translateX(0) — never visually empty!
+    # Desktop: seamless infinite CSS scroll; Mobile (<=640px): static manually-swipeable strip (hides .mlx-tape-dup)
     st.markdown(
-        f'<div style="display:flex;align-items:center;gap:12px;background-color:#1c2030;border:1px solid #2a2e39;'
+        f'<div class="mlx-tape-bar" style="display:flex;align-items:center;gap:12px;background-color:#1c2030;border:1px solid #2a2e39;'
         f'border-radius:8px;padding:7px 14px;margin-bottom:18px;box-shadow:0 4px 6px rgba(0,0,0,0.15);overflow:hidden;">'
         f'<span style="background:rgba(16,185,129,0.14);color:#34d399;border:1px solid rgba(16,185,129,0.38);'
         f'border-radius:5px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;flex-shrink:0;" '
         f'title="Live Yahoo/TradingView market feed (cached 5m)">🟢 Live · {_tape_hhmm} · Yahoo</span>'
-        f'<div class="mlx-tape-viewport"><div class="mlx-tape-track">{one_loop}{one_loop}</div></div>'
+        f'<div class="mlx-tape-viewport"><div class="mlx-tape-track">{one_loop}<span class="mlx-tape-dup" style="display:inline-flex;align-items:center;">{one_loop}</span></div></div>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -5523,12 +5523,12 @@ def create_combo_chart(df: pd.DataFrame, column_name: str, title: str, color: st
 
     fig.update_layout(
         title=_chart_title,
-        xaxis=dict(title=x_label, type='category', categoryorder='array', categoryarray=x_cats),
-        yaxis=dict(title=y_title, side='left'),
-        yaxis2=dict(title=change_label, overlaying='y', side='right', showgrid=False),
+        xaxis=dict(title=x_label, type='category', categoryorder='array', categoryarray=x_cats, automargin=True),
+        yaxis=dict(title=y_title, side='left', automargin=True, title_font=dict(size=11)),
+        yaxis2=dict(title=change_label, overlaying='y', side='right', showgrid=False, automargin=True, title_font=dict(size=11)),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         hovermode="x unified",
-        margin=dict(t=60, b=20)
+        margin=dict(t=64, b=24, l=48, r=48)
     )
 
     return fig
@@ -8988,6 +8988,42 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                             df_fin, _sel_sk_p, ticker_symbol=ticker_input, currency_sym=_tab2_display_sym, lang=st.session_state.language
                                         )
                                         with slot_container(_sankey_slot, slot_container_key("mlx_sk", ticker_input, "q" if is_quarterly else "a", _sel_sk_p)):
+                                            # Compact numeric Revenue -> Gross Profit -> Op. Income -> Net Income flow strip (crystal clear on 360px phones!)
+                                            try:
+                                                _sk_row = df_fin.loc[_sel_sk_p]
+                                                _sk_rev = pd.to_numeric(_sk_row.get("Total Revenue", _sk_row.get("Operating Revenue")), errors="coerce")
+                                                _sk_gp = pd.to_numeric(_sk_row.get("Gross Profit"), errors="coerce")
+                                                _sk_op = pd.to_numeric(_sk_row.get("Operating Income", _sk_row.get("EBIT")), errors="coerce")
+                                                _sk_ni = pd.to_numeric(_sk_row.get("Net Income"), errors="coerce")
+                                                if pd.notna(_sk_rev) and float(_sk_rev) > 0:
+                                                    _rv_f = float(_sk_rev)
+                                                    def _sk_tile(lbl_t, val_v, col_t):
+                                                        if pd.isna(val_v):
+                                                            return ""
+                                                        vf = float(val_v)
+                                                        pct_r = (vf / _rv_f) * 100.0
+                                                        return (
+                                                            f'<div style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {col_t};'
+                                                            f'border-radius:8px;padding:8px 10px;">'
+                                                            f'<div style="font-size:11.5px;color:#b8c4d4;font-weight:600;">{lbl_t}</div>'
+                                                            f'<div style="font-size:16px;font-weight:800;color:#ffffff;">{fmt_money(vf, _tab2_display_curr)}</div>'
+                                                            f'<div style="font-size:11.5px;color:{col_t};font-weight:700;">{pct_r:.1f}% {"מהכנסות" if _is_he_t2 else "of Rev"}</div>'
+                                                            f'</div>'
+                                                        )
+                                                    _sk_tiles_html = "".join([
+                                                        _sk_tile("הכנסות" if _is_he_t2 else "Revenue", _sk_rev, "#2962ff"),
+                                                        _sk_tile("רווח גולמי" if _is_he_t2 else "Gross Profit", _sk_gp, "#089981"),
+                                                        _sk_tile("רווח תפעולי" if _is_he_t2 else "Op. Income", _sk_op, "#10b981"),
+                                                        _sk_tile("רווח נקי" if _is_he_t2 else "Net Income", _sk_ni, "#00d4aa"),
+                                                    ])
+                                                    if _sk_tiles_html:
+                                                        st.markdown(
+                                                            f'<div class="mlx-sankey-summary" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px;">'
+                                                            f'{_sk_tiles_html}</div>',
+                                                            unsafe_allow_html=True,
+                                                        )
+                                            except Exception:
+                                                pass
                                             if fig_sankey:
                                                 st.plotly_chart(fig_sankey, use_container_width=True)
                                             else:

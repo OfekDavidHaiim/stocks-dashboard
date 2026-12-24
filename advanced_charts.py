@@ -127,12 +127,12 @@ def create_sankey_income_statement(
             values.append(float(val))
             link_colors.append(rgba)
 
-    idx_rev = _add_node(_lbl("Total Revenue", "סך הכנסות", rev), "#2962ff")
+    idx_rev = _add_node(_lbl("Revenue", "הכנסות", rev), "#2962ff")
 
     # Stage 1: Revenue -> Cost of Revenue + Gross Profit (or direct for banks without COGS)
     has_gross_split = (gp is not None and gp > 0 and cor is not None and cor > 0)
     if has_gross_split:
-        idx_cor = _add_node(_lbl("Cost of Revenue", "עלות ההכנסות", cor), "#f23645")
+        idx_cor = _add_node(_lbl("COGS", "עלות הכנסות", cor), "#f23645")
         idx_gp = _add_node(_lbl("Gross Profit", "רווח גולמי", gp), "#089981")
         _add_link(idx_rev, idx_cor, cor, "rgba(242, 54, 69, 0.35)")
         _add_link(idx_rev, idx_gp, gp, "rgba(8, 153, 129, 0.38)")
@@ -146,7 +146,7 @@ def create_sankey_income_statement(
     if op_inc is not None:
         if op_inc >= 0:
             total_opex = max(0.0, parent_pool - op_inc)
-            idx_op = _add_node(_lbl("Operating Income", "רווח תפעולי", op_inc), "#10b981")
+            idx_op = _add_node(_lbl("Op. Income", "רווח תפעולי", op_inc), "#10b981")
             _add_link(parent_for_op, idx_op, op_inc, "rgba(16, 185, 129, 0.42)")
 
             # Break down OpEx if R&D or SG&A exist
@@ -220,10 +220,10 @@ def create_sankey_income_statement(
     )
 
     fig = go.Figure(data=[go.Sankey(
-        arrangement="snap",
+        arrangement="perpendicular",
         node=dict(
-            pad=22,
-            thickness=22,
+            pad=26,
+            thickness=20,
             line=dict(color="#131722", width=1.5),
             label=nodes,
             color=node_colors,

@@ -85,6 +85,8 @@ MOBILE_CSS = """<style>
     }
 
     div.stButton > button,
+    button[data-testid="stBaseButton-secondary"],
+    button[data-testid="stBaseButton-primary"],
     button[kind="primaryFormSubmit"],
     button[kind="secondaryFormSubmit"],
     div.stDownloadButton > button {
@@ -607,6 +609,50 @@ MOBILE_CSS = """<style>
         font-size: 13px !important;
         padding: 9px 10px !important;
         white-space: nowrap !important;
+    }
+
+    /* ========================================================================
+       STEP 6: TOUCH-FRIENDLY PLOTLY CHARTS, SANKEY SUMMARY & STATIC MOBILE TAPE
+       ======================================================================== */
+    /* Hide tiny Plotly modebar toolbar on phones & allow vertical page scroll over charts */
+    .js-plotly-plot .modebar,
+    .js-plotly-plot .modebar-container {
+        display: none !important;
+    }
+    .js-plotly-plot,
+    .js-plotly-plot .plotly,
+    .js-plotly-plot .main-svg,
+    .js-plotly-plot .draglayer,
+    .js-plotly-plot .nsewdrag {
+        touch-action: pan-y !important;
+    }
+
+    /* Static, manually-swipeable Ticker Tape on mobile (no distracting constant motion) */
+    .mlx-tape-viewport {
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        mask-image: none !important;
+        -webkit-mask-image: none !important;
+        scrollbar-width: none !important;
+    }
+    .mlx-tape-viewport::-webkit-scrollbar {
+        display: none !important;
+    }
+    .mlx-tape-track {
+        animation: none !important;
+        transform: none !important;
+        font-size: 13.5px !important;
+        padding: 2px 0 !important;
+    }
+    .mlx-tape-dup {
+        display: none !important;
+    }
+
+    /* 2-col Sankey numeric summary strip on phone so Revenue->Net Income is readable even at 360px */
+    .mlx-sankey-summary {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
     }
 }
 /* Hide mobile-only scroll hint on desktop (> 640px) */
