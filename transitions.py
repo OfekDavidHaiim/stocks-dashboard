@@ -138,7 +138,7 @@ def skeleton_body_html(label: str = "") -> str:
     return (
         '<div style="padding:6px 0 18px 0;min-height:75vh;">'
         f'{label_strip}'
-        '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px;">'
+        '<div class="mlx-skel-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px;">'
         '<div class="mlx-skel-box" style="height:82px;"></div>'
         '<div class="mlx-skel-box" style="height:82px;"></div>'
         '<div class="mlx-skel-box" style="height:82px;"></div>'
@@ -216,9 +216,15 @@ def scroll_to_anchor_once(key: str, anchor_id: str, slot: Any = None, top_offset
         "if(sc){"
         "var er=el.getBoundingClientRect();"
         "var sr=(sc===doc.documentElement)?{top:0}:sc.getBoundingClientRect();"
-        f"var tgt=sc.scrollTop+(er.top-sr.top)-{_off};"
+        f"var off={_off};"
+        "if(window.parent.innerWidth<=640){"
+        "var sb=doc.querySelector('.st-key-mlx_search_bar');"
+        "var sbH=sb?Math.ceil(sb.getBoundingClientRect().height):108;"
+        "off=Math.max(168,Math.min(215,52+sbH+10));"
+        "}"
+        "var tgt=sc.scrollTop+(er.top-sr.top)-off;"
         "if(tgt<0)tgt=0;"
-        "if(Math.abs(sc.scrollTop-tgt)>12){sc.scrollTo({top:tgt,left:0,behavior:'instant'});}"
+        "if(Math.abs(sc.scrollTop-tgt)>10){sc.scrollTo({top:tgt,left:0,behavior:'instant'});}"
         "}else{"
         "el.scrollIntoView({behavior:'instant',block:'start'});"
         "}"

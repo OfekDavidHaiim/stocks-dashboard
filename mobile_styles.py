@@ -654,6 +654,30 @@ MOBILE_CSS = """<style>
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
         gap: 8px !important;
     }
+
+    /* ========================================================================
+       STEP 7: MOBILE TRANSITIONS, 2-COL SKELETON & ZERO LAYOUT JUMP
+       ======================================================================== */
+    /* Match mobile 2-col KPI layout inside skeleton so content arrival causes zero vertical jump */
+    .mlx-skel-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+    }
+    .mlx-skel-banner {
+        padding: 12px 14px !important;
+        font-size: 14px !important;
+        min-height: 48px !important;
+    }
+    [class*="st-key-mlx_sec_"] {
+        min-height: 70vh !important;
+    }
+    [class*="st-key-mlx_"][data-stale="true"]:not(:has(.mlx-skel-banner))::before,
+    [class*="st-key-mlx_"]:has(> [data-testid="stVerticalBlock"] > [data-stale="true"]):not(:has(.mlx-skel-banner))::before,
+    [class*="st-key-mlx_"]:has(> [data-testid="stVerticalBlock"]:empty)::before {
+        height: 180px !important;
+        font-size: 14px !important;
+        padding: 14px 16px !important;
+    }
 }
 /* Hide mobile-only scroll hint on desktop (> 640px) */
 @media (min-width: 641px) {
