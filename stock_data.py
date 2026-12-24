@@ -5163,7 +5163,7 @@ def create_combo_chart(df: pd.DataFrame, column_name: str, title: str, color: st
         change_label = tr("yoy_change")
     if x_label is None:
         x_label = tr("year")
-    _fc_lbl = st.session_state.get("fin_currency", "USD") or "USD"
+    _fc_lbl = st.session_state.get("tab2_display_currency") or st.session_state.get("fin_currency", "USD") or "USD"
     _fc_sym = currency_symbol_for(_fc_lbl)
     if value_label is None:
         value_label = tr("value_billion_usd") if _fc_lbl == "USD" else (f"ערך (מיליארדי {_fc_lbl} {_fc_sym})" if st.session_state.language == "he" else f"Value (Billions {_fc_lbl} {_fc_sym})")
@@ -7718,25 +7718,30 @@ if st.session_state.page_selector == "Dashboard":
                 _hdr_ts_str = pd.Timestamp.utcnow().strftime("%Y-%m-%d %H:%M UTC")
                 _hdr_meta_bits = " &nbsp;|&nbsp; ".join([x for x in [_hdr_mcap_str, _hdr_eps_str, f"Updated: {_hdr_ts_str}"] if x])
 
-                st.markdown(f"""
-                <div style="background-color: #1c2030; border: 1px solid #2a2e39; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
-                    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">
-                        <div>
-                            <h2 style="margin: 0; color: #ffffff; font-family: 'Outfit', 'Rubik', sans-serif;">{long_name} ({ticker_input})</h2>
-                            <p style="margin: 6px 0 8px 0; color: #d1d4dc; font-size: 14px; font-family: 'Outfit', 'Rubik', sans-serif;">
-                                <strong style="color: #848e9c;">{tr('sector')}:</strong> {sector} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('industry')}:</strong> {industry} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('employees')}:</strong> {f"{int(employees):,}" if isinstance(employees, (int, float)) else employees}
-                            </p>
-                            <div style="color:#94a3b8;font-size:12px;margin-bottom:10px;">{_hdr_meta_bits}</div>
-                            {website_btn_html}
-                        </div>
-                        <div style="text-align:right;background:#131722;border:1px solid #2a2e39;border-radius:10px;padding:10px 16px;min-width:165px;">
-                            <div style="font-size:10px;color:#848e9c;text-transform:uppercase;font-weight:700;letter-spacing:0.6px;">{'מחיר מניה חי' if st.session_state.language == 'he' else 'Current Price'} ({trade_curr})</div>
-                            <div style="font-size:28px;font-weight:800;color:#ffffff;line-height:1.2;margin-top:2px;">{_hdr_price_str}</div>
-                            <div style="margin-top:2px;">{_hdr_chg_html}</div>
-                        </div>
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
+                _emp_disp = f"{int(employees):,}" if isinstance(employees, (int, float)) else str(employees)
+                _price_lbl_hdr = "מחיר מניה חי" if st.session_state.language == "he" else "Current Price"
+                _hdr_html = (
+                    f'<div style="background-color:#1c2030;border:1px solid #2a2e39;padding:20px;border-radius:10px;margin-bottom:20px;">'
+                    f'<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">'
+                    f'<div>'
+                    f'<h2 style="margin:0;color:#ffffff;font-family:Outfit,Rubik,sans-serif;">{long_name} ({ticker_input})</h2>'
+                    f'<p style="margin:6px 0 8px 0;color:#d1d4dc;font-size:14px;font-family:Outfit,Rubik,sans-serif;">'
+                    f'<strong style="color:#848e9c;">{tr("sector")}:</strong> {sector} &nbsp;|&nbsp; '
+                    f'<strong style="color:#848e9c;">{tr("industry")}:</strong> {industry} &nbsp;|&nbsp; '
+                    f'<strong style="color:#848e9c;">{tr("employees")}:</strong> {_emp_disp}'
+                    f'</p>'
+                    f'<div style="color:#94a3b8;font-size:12px;margin-bottom:10px;">{_hdr_meta_bits}</div>'
+                    f'{website_btn_html}'
+                    f'</div>'
+                    f'<div style="text-align:right;background:#131722;border:1px solid #2a2e39;border-radius:10px;padding:10px 16px;min-width:165px;">'
+                    f'<div style="font-size:10px;color:#848e9c;text-transform:uppercase;font-weight:700;letter-spacing:0.6px;">{_price_lbl_hdr} ({trade_curr})</div>'
+                    f'<div style="font-size:28px;font-weight:800;color:#ffffff;line-height:1.2;margin-top:2px;">{_hdr_price_str}</div>'
+                    f'<div style="margin-top:2px;">{_hdr_chg_html}</div>'
+                    f'</div>'
+                    f'</div>'
+                    f'</div>'
+                )
+                st.markdown(_hdr_html, unsafe_allow_html=True)
 
                 # --- Economic Moat Card (cached) ---
                 moat_score = moat["score"]
@@ -7823,6 +7828,25 @@ if st.session_state.page_selector == "Dashboard":
                     _roic_txt = f"{_fr['roic']:.1f}%" if _fr["roic"] is not None else "N/A"
                     _sp_txt = f"{_fr['spread']:+.1f}%" if _fr["spread"] is not None else "N/A"
 
+                    # Unified Margin of Safety badge matching Tab 4 Valuation Consensus: (IV - Price) / IV
+                    _mos_kpi_html = ""
+                    try:
+                        _v_mods = {k: v for k, v in (valuations or {}).items() if k != "_meta" and isinstance(v, dict) and v.get("intrinsic_value")}
+                        if _v_mods and current_price and float(current_price) > 0:
+                            _avg_iv_hdr = sum(float(v["intrinsic_value"]) for v in _v_mods.values()) / len(_v_mods)
+                            if _avg_iv_hdr > 0:
+                                _mos_hdr = ((_avg_iv_hdr - float(current_price)) / _avg_iv_hdr) * 100.0
+                                _mos_col = "#089981" if _mos_hdr >= 10 else ("#f0b90b" if _mos_hdr >= -5 else "#f23645")
+                                _mos_zone = ("מתחת לשווי הוגן" if is_rtl else "Undervalued") if _mos_hdr >= 0 else ("מעל שווי הוגן" if is_rtl else "Overvalued")
+                                _mos_kpi_html = (
+                                    f'<div style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_mos_col};border-radius:8px;padding:8px 14px;text-align:center;min-width:126px;">'
+                                    f'<div style="font-size:10px;color:#848e9c;font-weight:700;">MARGIN OF SAFETY</div>'
+                                    f'<div style="font-size:19px;font-weight:800;color:{_mos_col};">{_mos_hdr:+.2f}%</div>'
+                                    f'<div style="font-size:9px;color:#848e9c;">{_mos_zone}</div></div>'
+                                )
+                    except Exception:
+                        pass
+
                     _forensic_hdr_html = (
                         f'<div style="background:#1c2030;border:1px solid #2a2e39;border-left:4px solid {_fm_col};'
                         f'padding:16px 20px;border-radius:10px;margin-bottom:14px;">'
@@ -7847,6 +7871,7 @@ if st.session_state.page_selector == "Dashboard":
                         f'<div style="font-size:10px;color:#848e9c;font-weight:700;">ROIC vs WACC ({_fr["wacc"]:.1f}%)</div>'
                         f'<div style="font-size:19px;font-weight:800;color:{_fr["color"]};">{_roic_txt} <span style="font-size:12px;">({_sp_txt})</span></div>'
                         f'<div style="font-size:9px;color:#848e9c;">{_fr["zone_he"] if is_rtl else _fr["zone_en"]}</div></div>'
+                        f'{_mos_kpi_html}'
                         f'</div></div></div>'
                     )
                     st.markdown(_forensic_hdr_html, unsafe_allow_html=True)
@@ -8271,10 +8296,17 @@ if st.session_state.page_selector == "Dashboard":
                     df_bs = (_src_bs_q.tail(max_slice) if _src_bs_q is not None and not _src_bs_q.empty else _src_bs_q) if is_quarterly else (_src_bs_a.tail(max_slice) if _src_bs_a is not None and not _src_bs_a.empty else _src_bs_a)
                     df_cf = (_src_cf_q.tail(max_slice) if _src_cf_q is not None and not _src_cf_q.empty else _src_cf_q) if is_quarterly else (_src_cf_a.tail(max_slice) if _src_cf_a is not None and not _src_cf_a.empty else _src_cf_a)
                     _tab2_fin_curr = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or "USD")
+                    _tab2_converted_to_usd = False
                     if _tab2_fin_curr != "USD":
-                        df_fin = _convert_statement_df_to_usd(df_fin, _tab2_fin_curr, is_quarterly=is_quarterly)
-                        df_bs = _convert_statement_df_to_usd(df_bs, _tab2_fin_curr, is_quarterly=is_quarterly)
-                        df_cf = _convert_statement_df_to_usd(df_cf, _tab2_fin_curr, is_quarterly=is_quarterly)
+                        _fx_check_t2, _ = get_fx_data(_tab2_fin_curr, "USD")
+                        if _fx_check_t2 and np.isfinite(_fx_check_t2) and _fx_check_t2 > 0:
+                            df_fin = _convert_statement_df_to_usd(df_fin, _tab2_fin_curr, is_quarterly=is_quarterly)
+                            df_bs = _convert_statement_df_to_usd(df_bs, _tab2_fin_curr, is_quarterly=is_quarterly)
+                            df_cf = _convert_statement_df_to_usd(df_cf, _tab2_fin_curr, is_quarterly=is_quarterly)
+                            _tab2_converted_to_usd = True
+                    _tab2_display_curr = "USD" if _tab2_converted_to_usd else _tab2_fin_curr
+                    _tab2_display_sym = currency_symbol_for(_tab2_display_curr)
+                    st.session_state["tab2_display_currency"] = _tab2_display_curr
 
                     _p_ytd_label = None
                     _p_est_label = None
@@ -8327,14 +8359,21 @@ if st.session_state.page_selector == "Dashboard":
                     time_prefix = tr("timeframe_quarterly").split()[0] if is_quarterly else tr("timeframe_annual").split()[0]
 
                     # ── Data coverage info banner ─────────────────────────────────
-                    # Explicit reporting currency notice for foreign/ADR stocks (never mistake CNY/TWD/EUR for USD!)
-                    _fin_sym_t2 = currency_symbol_for(fin_curr)
-                    if fin_curr != trade_curr:
-                        _curr_note_t2 = (
-                            f"💱 <strong>מטבע דיווח הדוחות: {fin_curr} ({_fin_sym_t2})</strong> — כל נתוני הדוחות והגרפים בטאב זה מוצגים במטבע הדיווח הרשמי של החברה ({fin_curr}), בעוד מחיר המניה נסחר ב-{trade_curr} ({cs()}). שער המרה חי: <code>1 {fin_curr} = {fx_fin_to_trade:.4f} {trade_curr}</code>."
-                            if st.session_state.language == "he"
-                            else f"💱 <strong>Statement Reporting Currency: {fin_curr} ({_fin_sym_t2})</strong> — All statement charts & figures below are reported in the company's official filing currency ({fin_curr}), while shares trade in {trade_curr} ({cs()}). Live FX: <code>1 {fin_curr} = {fx_fin_to_trade:.4f} {trade_curr}</code>."
-                        )
+                    # Explicit currency banner matching the exact unit of the plotted data (USD if converted, else filing currency)
+                    _fin_sym_t2 = currency_symbol_for(_tab2_fin_curr)
+                    if _tab2_fin_curr != "USD":
+                        if _tab2_converted_to_usd:
+                            _curr_note_t2 = (
+                                f"💱 <strong>המרת מטבע פעילה ({_tab2_fin_curr} {_fin_sym_t2} → USD $):</strong> הדוחות הרשמיים של החברה מדווחים ב-{_tab2_fin_curr} ({_fin_sym_t2}) — כל הנתונים, הגרפים ותרשים ה-Sankey להלן הומרו ל-<strong>USD ($)</strong> לפי שער המרה היסטורי/חי (<code>1 {_tab2_fin_curr} = {fx_fin_to_trade:.4f} USD</code>) להתאמה למחיר המניה."
+                                if st.session_state.language == "he"
+                                else f"💱 <strong>Currency Conversion Active ({_tab2_fin_curr} {_fin_sym_t2} → USD $):</strong> Official filings are reported in {_tab2_fin_curr} ({_fin_sym_t2}) — all statement charts &amp; Sankey figures below have been converted to <strong>USD ($)</strong> using historical/live FX (<code>1 {_tab2_fin_curr} = {fx_fin_to_trade:.4f} USD</code>) to match trading currency."
+                            )
+                        else:
+                            _curr_note_t2 = (
+                                f"💱 <strong>מטבע דיווח הדוחות: {_tab2_fin_curr} ({_fin_sym_t2})</strong> — כל נתוני הדוחות והגרפים בטאב זה מוצגים במטבע הדיווח הרשמי של החברה ({_tab2_fin_curr}), בעוד מחיר המניה נסחר ב-{trade_curr} ({cs()})."
+                                if st.session_state.language == "he"
+                                else f"💱 <strong>Statement Reporting Currency: {_tab2_fin_curr} ({_fin_sym_t2})</strong> — All statement charts &amp; figures below are shown in the company's official filing currency ({_tab2_fin_curr}), while shares trade in {trade_curr} ({cs()})."
+                            )
                         st.markdown(
                             f'<div style="background:#162233;border:1px solid #2962ff66;border-left:4px solid #2962ff;'
                             f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#e2e8f0;">'
@@ -8490,7 +8529,7 @@ if st.session_state.page_selector == "Dashboard":
                                 key=f"sankey_period_{ticker_input}_{'q' if is_quarterly else 'a'}",
                             )
                             fig_sankey = create_sankey_income_statement(
-                                df_fin, _sel_sk_p, ticker_symbol=ticker_input, currency_sym=currency_symbol_for(fin_curr), lang=st.session_state.language
+                                df_fin, _sel_sk_p, ticker_symbol=ticker_input, currency_sym=_tab2_display_sym, lang=st.session_state.language
                             )
                             if fig_sankey:
                                 st.plotly_chart(fig_sankey, use_container_width=True)
@@ -9488,7 +9527,6 @@ if st.session_state.page_selector == "Dashboard":
                                     # Use the exact same valuation engine & WACC as Tab 4 (Valuation Consensus)
                                     _inputs_untouched = (
                                         is_latest_year
-                                        and projection_years == 5
                                         and abs(user_eps - float(hist_eps)) < 0.02
                                         and abs(user_rev_ps - float(hist_rev_per_share)) < 0.05
                                         and abs(user_fcf_ps - float(hist_fcf_per_share)) < 0.05
@@ -9496,8 +9534,24 @@ if st.session_state.page_selector == "Dashboard":
                                         and abs(user_rev_growth - float(def_rev_g)) < 0.05
                                     )
                                     if _inputs_untouched and valuations:
-                                        # Exact penny-for-penny parity with Tab 4 Valuation Consensus!
-                                        hist_valuations = valuations
+                                        if projection_years == 5:
+                                            # Exact penny-for-penny parity with Tab 4 Valuation Consensus!
+                                            hist_valuations = valuations
+                                        else:
+                                            # Exact live inputs for the selected horizon + lock intrinsic_value to Tab 4
+                                            hist_valuations = calculate_valuations(
+                                                info, df_fin_a, avg_pe=float(avg_pe),
+                                                growth_rate=float(growth_rate),
+                                                discount_rate=float(discount_rate),
+                                                years=projection_years,
+                                                use_wacc=True,
+                                                df_bs=df_bs_a,
+                                                df_cf=df_cf_a,
+                                                history=history,
+                                            )
+                                            for _mk, _mv in hist_valuations.items():
+                                                if _mk != "_meta" and _mk in valuations and isinstance(_mv, dict) and isinstance(valuations[_mk], dict):
+                                                    _mv["intrinsic_value"] = valuations[_mk].get("intrinsic_value", _mv.get("intrinsic_value"))
                                     else:
                                         hist_valuations = calculate_valuations(
                                             hist_info, hist_fin_df, avg_pe=user_exit_pe,
