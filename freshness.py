@@ -94,9 +94,9 @@ class DatasetFreshness:
                 else f"⏰ {prefix}Stale — as of {dt_txt} ({age_txt}) · Source: {s_src}"
             )
             return (
-                '<span style="display:inline-block;background:rgba(245,158,11,0.16);color:#fbbf24;'
-                'border:1px solid rgba(245,158,11,0.45);border-radius:6px;padding:3px 9px;'
-                f'font-size:11.5px;font-weight:700;white-space:nowrap;">{txt}</span>'
+                '<span class="mlx-freshness-badge" style="display:inline-block;background:rgba(245,158,11,0.16);color:#fbbf24;'
+                'border:1px solid rgba(245,158,11,0.45);border-radius:6px;padding:4px 10px;'
+                f'font-size:12px;font-weight:700;white-space:normal;max-width:100%;line-height:1.35;box-sizing:border-box;">{txt}</span>'
             )
 
         dt_txt = self.short_utc()
@@ -106,9 +106,9 @@ class DatasetFreshness:
             else f"🟢 {prefix}Fresh — as of {dt_txt} · Source: {s_src}"
         )
         return (
-            '<span style="display:inline-block;background:rgba(16,185,129,0.14);color:#34d399;'
-            'border:1px solid rgba(16,185,129,0.38);border-radius:6px;padding:3px 9px;'
-            f'font-size:11.5px;font-weight:600;white-space:nowrap;">{txt}</span>'
+            '<span class="mlx-freshness-badge" style="display:inline-block;background:rgba(16,185,129,0.14);color:#34d399;'
+            'border:1px solid rgba(16,185,129,0.38);border-radius:6px;padding:4px 10px;'
+            f'font-size:12px;font-weight:600;white-space:normal;max-width:100%;line-height:1.35;box-sizing:border-box;">{txt}</span>'
         )
 
 

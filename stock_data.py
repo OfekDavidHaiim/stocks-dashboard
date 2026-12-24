@@ -35,8 +35,10 @@ from transitions import (
     begin_slot_transition,
     commit_slot_key,
 )
-# Inject dark #131722 background + transition shimmer CSS immediately on first frame (before heavy imports)
+from mobile_styles import inject_mobile_css
+# Inject dark #131722 background + transition shimmer CSS + centralized mobile-first CSS immediately on first frame
 inject_transition_css()
+inject_mobile_css()
 
 import yfinance as yf
 import pandas as pd
