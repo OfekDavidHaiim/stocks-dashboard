@@ -8786,6 +8786,13 @@ if st.session_state.page_selector == "Dashboard":
                     if eps_5y_disp is not None:
                         val_col3.metric(tr("eps_growth_next_5yrs"), f"{eps_5y_disp:.2f}%")
                         st.caption(tr("growth_rate_caption"))
+                        if float(eps_5y_disp) > 18.0:
+                            _cap_expl = (
+                                f"ℹ️ שים לב: קונצנזוס/צפי צמיחת EPS ל-5 שנים ({float(eps_5y_disp):+.1f}%) גבוה מתקרת השמרנות המוסדית — ולכן במודלי ה-DCF ל-20 שנה למטה קצב הצמיחה נחתך אוטומטית לתקרה של **18.0%** כדי למנוע הערכות מנופחות."
+                                if st.session_state.language == "he"
+                                else f"ℹ️ Note: Implied / analyst 5Y EPS growth ({float(eps_5y_disp):+.1f}%) exceeds our institutional DCF guardrail — automatically capped at **18.0%** inside the 20-year DCF models below to prevent unrealistic compounding."
+                            )
+                            st.info(_cap_expl)
                     else:
                         val_col3.metric(tr("eps_growth_next_5yrs"), tr("na"))
 
@@ -8797,12 +8804,19 @@ if st.session_state.page_selector == "Dashboard":
                     val_models = {k: v for k, v in valuations.items() if k != '_meta'}
 
                     if current_price and current_price > 0 and len(val_models) >= 3:
-                        # --- 9-Model Simple Average Consensus (Site Valuation) ---
+                        # --- 9-Model Consensus Summary: Average + Median + Min/Max Range + Outlier Flagging ---
                         iv_list = [v['intrinsic_value'] for v in val_models.values()]
                         fp_list = [v.get('future_price_5y', v.get('future_price', 0)) for v in val_models.values()]
 
                         simple_iv   = sum(iv_list) / len(iv_list)
-                        weighted_iv = simple_iv  # All 9 models carry equal weight (average of all 9 valuations)
+                        median_iv   = float(np.median(iv_list))
+                        min_iv      = float(min(iv_list))
+                        max_iv      = float(max(iv_list))
+                        _outlier_names = [
+                            m_k for m_k, m_v in val_models.items()
+                            if median_iv > 0 and (m_v['intrinsic_value'] > median_iv * 2.1 or m_v['intrinsic_value'] < median_iv * 0.35)
+                        ]
+                        weighted_iv = simple_iv
                         simple_fp   = sum(fp_list) / len(fp_list)
                         weighted_fp = simple_fp
                         margin_of_safety = ((simple_iv - current_price) / simple_iv) * 100 if simple_iv > 0 else 0.0
@@ -8874,6 +8888,23 @@ if st.session_state.page_selector == "Dashboard":
                         bull_lbl = "📊 מודלים חיוביים" if is_he_tab4 else "📊 Bullish Models"
                         mc5.metric(bull_lbl, f"{bullish_count} / {len(val_models)}")
                         mc6.metric(tr("consensus_cagr"), f"{consensus_cagr:.2f}%")
+
+                        # Robust distribution strip: Median + Min–Max Range + Outlier transparency
+                        _out_txt = (
+                            f" &nbsp;|&nbsp; ⚠️ <b>{'חריגים (Outliers)' if is_he_tab4 else 'Outliers flagged'}:</b> {', '.join(_outlier_names)}"
+                            if _outlier_names
+                            else (f" &nbsp;|&nbsp; ✅ {'ללא מודלים חריגים קיצונית' if is_he_tab4 else 'No extreme outlier models'}")
+                        )
+                        _med_up = ((median_iv - current_price) / current_price * 100.0) if current_price > 0 else 0.0
+                        st.markdown(
+                            f'<div style="background:#161b2d;border:1px solid #2a2e39;border-radius:8px;padding:9px 14px;margin-top:8px;font-size:12.5px;color:#cbd5e1;">'
+                            f'⚖️ <b>{"חציון 9 המודלים (Median)" if is_he_tab4 else "9-Model Median"}:</b> '
+                            f'<b style="color:#ffffff;">{_val_trade_sym}{median_iv:,.2f}</b> ({_med_up:+.1f}%) &nbsp;|&nbsp; '
+                            f'📏 <b>{"טווח (מינימום–מקסימום)" if is_he_tab4 else "Range (Min–Max)"}:</b> '
+                            f'{_val_trade_sym}{min_iv:,.2f} – {_val_trade_sym}{max_iv:,.2f}{_out_txt}'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
 
                         st.markdown("---")
                         chart_col, details_col = st.columns([3, 2])
@@ -9001,8 +9032,16 @@ if st.session_state.page_selector == "Dashboard":
                         valid_years = available_years
 
                         if valid_years:
-                            selected_year = st.selectbox(tr("select_historical_year"), valid_years)
-                            projection_years = st.slider(tr("select_forecast_horizon"), min_value=1, max_value=5, value=5, step=1, key="backtest_horizon")
+                            # Default to 3 years in the past so Time Machine opens as a genuine historical backtest (not current year!)
+                            _target_def_yr = current_year - 3
+                            _def_yr_idx = 0
+                            _past_only = [y for y in valid_years if int(y) <= _target_def_yr]
+                            if _past_only:
+                                _def_yr_idx = valid_years.index(_past_only[0])
+                            elif len(valid_years) > 1:
+                                _def_yr_idx = len(valid_years) - 1
+                            selected_year = st.selectbox(tr("select_historical_year"), valid_years, index=_def_yr_idx, key="tm_selected_year")
+                            projection_years = st.slider(tr("select_forecast_horizon"), min_value=1, max_value=5, value=3 if int(selected_year) <= current_year - 3 else 5, step=1, key="backtest_horizon")
 
                             if selected_year:
                                 target_year = selected_year + projection_years
@@ -9223,15 +9262,30 @@ if st.session_state.page_selector == "Dashboard":
                                     hist_bs_df = df_bs_a[df_bs_a.index <= selected_year] if (df_bs_a is not None and not df_bs_a.empty) else None
                                     hist_cf_df = df_cf_a[df_cf_a.index <= selected_year] if (df_cf_a is not None and not df_cf_a.empty) else None
 
-                                    # Execute the exact identical function utilized in Tab 4
-                                    hist_valuations = calculate_valuations(hist_info, hist_fin_df, avg_pe=user_exit_pe,
-                                                                           growth_rate=user_earn_growth,
-                                                                           discount_rate=discount_rate,
-                                                                           years=projection_years,
-                                                                           use_wacc=False,
-                                                                           df_bs=hist_bs_df,
-                                                                           df_cf=hist_cf_df,
-                                                                           history=hist_price_slice)
+                                    # Use the exact same valuation engine & WACC as Tab 4 (Valuation Consensus)
+                                    _inputs_untouched = (
+                                        is_latest_year
+                                        and projection_years == 5
+                                        and abs(user_eps - float(hist_eps)) < 0.02
+                                        and abs(user_rev_ps - float(hist_rev_per_share)) < 0.05
+                                        and abs(user_fcf_ps - float(hist_fcf_per_share)) < 0.05
+                                        and abs(user_earn_growth - float(def_earn_g)) < 0.05
+                                        and abs(user_rev_growth - float(def_rev_g)) < 0.05
+                                    )
+                                    if _inputs_untouched and valuations:
+                                        # Exact penny-for-penny parity with Tab 4 Valuation Consensus!
+                                        hist_valuations = valuations
+                                    else:
+                                        hist_valuations = calculate_valuations(
+                                            hist_info, hist_fin_df, avg_pe=user_exit_pe,
+                                            growth_rate=user_earn_growth,
+                                            discount_rate=discount_rate,
+                                            years=projection_years,
+                                            use_wacc=True,
+                                            df_bs=hist_bs_df,
+                                            df_cf=hist_cf_df,
+                                            history=hist_price_slice,
+                                        )
 
                                     hist_models = {k: v for k, v in hist_valuations.items() if k != '_meta'}
 
