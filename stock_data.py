@@ -40,6 +40,17 @@ from money import (
     format_currency_banner,
     normalize_debt_to_equity_ratio,
 )
+from periods import (
+    PeriodKind,
+    PeriodValue,
+    compute_documented_cagr,
+    compute_ltm_from_quarters,
+    generate_future_quarters,
+    generate_future_years,
+    latest_reported_quarter,
+    parse_quarter_label,
+    validate_year1_vs_ltm,
+)
 from transitions import (
     view_key,
     inject_transition_css,
@@ -1434,281 +1445,328 @@ def create_technical_gauge(gauge_value, recommendation):
     return fig
 
 
-def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict = None):
+def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict = None, df_fin_q=None, ticker_sym: str = ""):
     if df_fin_a is None or df_fin_a.empty:
         st.info("נתוני דוחות פיננסיים שנתיים אינם זמינים עבור מניה זו לצורך חישוב תחזיות." if st.session_state.language == 'he' else "Annual financial statement data is not available for this stock to calculate projections.")
         return
 
-    # Exclude incomplete partial YTD year (< 4 quarters) so projections always start from full fiscal years
+    is_he = (st.session_state.language == "he")
+    tkr_key = str(ticker_sym or (info.get("symbol") if info else "") or "TICKER").upper()
+
+    # Exclude incomplete partial YTD year (< 4 quarters) so annual FY history contains ONLY complete fiscal years
     _p_meta_proj = info.get("_partial_year_meta") if info else None
+    df_a_work = df_fin_a.copy()
     if _p_meta_proj and _p_meta_proj.get("n_quarters", 4) < 4:
         _p_yr_proj = _p_meta_proj.get("year")
-        if _p_yr_proj in df_fin_a.index:
-            df_fin_a = df_fin_a[df_fin_a.index != _p_yr_proj]
+        if _p_yr_proj in df_a_work.index:
+            df_a_work = df_a_work[df_a_work.index != _p_yr_proj]
 
     _fc_proj = _norm_currency_code(fin_curr or "USD")
-    if _fc_proj != "USD":
-        df_fin_a = _convert_statement_df_to_usd(df_fin_a, _fc_proj, is_quarterly=False)
+    df_a_work = _convert_statement_df_to_usd(df_a_work, _fc_proj, is_quarterly=False)
+    df_q_work = _convert_statement_df_to_usd(df_fin_q.copy(), _fc_proj, is_quarterly=True) if (df_fin_q is not None and not df_fin_q.empty) else None
+
+    _proj_ctx = df_a_work.attrs.get("currency_context") if isinstance(df_a_work.attrs.get("currency_context"), StatementCurrencyContext) else None
+    sym = _proj_ctx.display_symbol if _proj_ctx else "$"
 
     # Check for columns
-    rev_col = 'Total Revenue' if 'Total Revenue' in df_fin_a.columns else ('Operating Revenue' if 'Operating Revenue' in df_fin_a.columns else None)
-    ni_col = 'Net Income' if 'Net Income' in df_fin_a.columns else None
+    rev_col = 'Total Revenue' if 'Total Revenue' in df_a_work.columns else ('Operating Revenue' if 'Operating Revenue' in df_a_work.columns else None)
+    ni_col = 'Net Income' if 'Net Income' in df_a_work.columns else None
 
     if not rev_col and not ni_col:
-        st.info("לא נמצאו עמודות הכנסות או רווח נקי בדוחות השנתיים." if st.session_state.language == 'he' else "No revenue or net income columns found in annual reports.")
+        st.info("לא נמצאו עמודות הכנסות או רווח נקי בדוחות השנתיים." if is_he else "No revenue or net income columns found in annual reports.")
         return
 
-    title_text = "תחזית צמיחה פיננסית" if st.session_state.language == 'he' else "Financial Growth Projections"
+    title_text = "תחזית צמיחה פיננסית" if is_he else "Financial Growth Projections"
     st.markdown(f"### 🔮 {title_text}")
-    
-    methodology_desc = (
-        "תחזית זו מבוססת על ממוצע רבעוני שנתי (הכנסות ורווחים שנתיים חלקי 4). "
-        "המערכת מחשבת את קצב הצמיחה ההיסטורי ומאפשרת לך להשליך אותו קדימה רבעון אחר רבעון."
-        if st.session_state.language == 'he' else
-        "This projection is based on the annual values divided by 4 to get the average quarterly figures. "
-        "It calculates historical growth rates and projects them forward quarter by quarter."
-    )
-    st.info(methodology_desc)
 
-    # Prepare historical data (sort years ascending, up to last 4 years)
-    df_sorted = df_fin_a.sort_index(ascending=True)
-    # Filter years with valid data
-    valid_years = df_sorted.index.tolist()
-    if len(valid_years) < 2:
-        st.warning("נדרשת היסטוריה של שנתיים לפחות כדי לחשב קצב צמיחה." if st.session_state.language == 'he' else "At least 2 years of history are required to calculate growth rates.")
-        return
-        
-    hist_years = valid_years[-4:]
-    df_hist = df_sorted.loc[hist_years]
-
-    sym = "$"
-    
-    # Calculate historical growth rates
-    hist_rev = []
-    rev_growths = []
-    if rev_col and rev_col in df_hist.columns:
-        hist_rev = df_hist[rev_col].dropna().tolist()
-        for i in range(1, len(hist_rev)):
-            if hist_rev[i-1] != 0:
-                rev_growths.append((hist_rev[i] - hist_rev[i-1]) / abs(hist_rev[i-1]))
-    
-    hist_ni = []
-    ni_growths = []
-    if ni_col and ni_col in df_hist.columns:
-        hist_ni = df_hist[ni_col].dropna().tolist()
-        for i in range(1, len(hist_ni)):
-            if hist_ni[i-1] != 0:
-                ni_growths.append((hist_ni[i] - hist_ni[i-1]) / abs(hist_ni[i-1]))
-
-    avg_rev_growth = sum(rev_growths) / len(rev_growths) if rev_growths else 0.10
-    avg_ni_growth = sum(ni_growths) / len(ni_growths) if ni_growths else 0.10
-    
-    avg_rev_growth = max(-0.5, min(1.0, avg_rev_growth))
-    avg_ni_growth = max(-0.5, min(1.0, avg_ni_growth))
-    
-    col_c1, col_c2, col_c3 = st.columns(3)
-    
-    with col_c1:
-        rev_growth_pct = st.slider(
-            "קצב צמיחה שנתי חזוי להכנסות (%)" if st.session_state.language == 'he' else "Projected Revenue Annual Growth (%)",
-            min_value=-50.0, max_value=100.0,
-            value=float(round(avg_rev_growth * 100, 1)),
-            step=0.1,
-            key="proj_rev_growth"
-        ) / 100.0
-
-    with col_c2:
-        ni_growth_pct = st.slider(
-            "קצב צמיחה שנתי חזוי לרווח נקי (%)" if st.session_state.language == 'he' else "Projected Net Income Annual Growth (%)",
-            min_value=-50.0, max_value=100.0,
-            value=float(round(avg_ni_growth * 100, 1)),
-            step=0.1,
-            key="proj_ni_growth"
-        ) / 100.0
-
-    with col_c3:
-        horizon_quarters = st.selectbox(
-            "טווח תחזית (רבעונים)" if st.session_state.language == 'he' else "Forecasting Horizon (Quarters)",
-            options=[4, 8, 12, 16],
-            index=2,
-            key="proj_horizon"
+    _proj_curr_banner = format_currency_banner(_proj_ctx, lang=st.session_state.language) if _proj_ctx else ""
+    if _proj_curr_banner:
+        st.markdown(
+            f'<div style="background:#162233;border:1px solid #2962ff66;border-left:4px solid #2962ff;'
+            f'border-radius:6px;padding:7px 12px;margin-bottom:10px;font-size:12px;color:#e2e8f0;">{_proj_curr_banner}</div>',
+            unsafe_allow_html=True,
         )
 
-    view_mode = st.radio(
-        "בחר אופן תצוגה:" if st.session_state.language == 'he' else "Select Visualization Mode:",
-        options=["רבעוני (ממוצע לרבעון)" if st.session_state.language == 'he' else "Quarterly (Average per Quarter)",
-                 "שנתי (סך הכל שנתי)" if st.session_state.language == 'he' else "Annual (Annual Total)"],
-        horizontal=True,
-        key="proj_view_mode"
+    # Prepare full annual historical data (up to last 4 complete fiscal years)
+    df_sorted = df_a_work.sort_index(ascending=True)
+    valid_years = [y for y in df_sorted.index.tolist() if str(y).strip().isdigit()]
+    if len(valid_years) < 2:
+        st.warning("נדרשת היסטוריה של שנתיים מלאות לפחות כדי לחשב קצב צמיחה." if is_he else "At least 2 full fiscal years of history are required to calculate growth rates.")
+        return
+
+    hist_years = valid_years[-4:]
+    df_hist = df_sorted.loc[hist_years]
+    fy_labels = [f"FY{int(y)}" for y in hist_years]
+
+    # Compute exact 4-quarter LTM (TTM) from actual reported quarterly statements when available
+    ltm_rev_pv = compute_ltm_from_quarters(df_q_work, rev_col) if rev_col else None
+    ltm_ni_pv = compute_ltm_from_quarters(df_q_work, ni_col) if ni_col else None
+
+    raw_ann_revs = [float(pd.to_numeric(df_hist.loc[y, rev_col], errors="coerce")) if (rev_col and rev_col in df_hist.columns and pd.notna(df_hist.loc[y, rev_col])) else np.nan for y in hist_years]
+    raw_ann_nis = [float(pd.to_numeric(df_hist.loc[y, ni_col], errors="coerce")) if (ni_col and ni_col in df_hist.columns and pd.notna(df_hist.loc[y, ni_col])) else np.nan for y in hist_years]
+
+    last_full_fy = int(hist_years[-1])
+    last_rev_fy = raw_ann_revs[-1] if (raw_ann_revs and np.isfinite(raw_ann_revs[-1])) else 0.0
+    last_ni_fy = raw_ann_nis[-1] if (raw_ann_nis and np.isfinite(raw_ann_nis[-1])) else 0.0
+
+    # Anchor base scale & divisor from full annual / LTM figures
+    scale_ref = max(
+        abs(last_rev_fy),
+        abs(last_ni_fy),
+        abs(ltm_rev_pv.value) if ltm_rev_pv else 0.0,
     )
-    is_quarterly_mode = "רבעוני" in view_mode or "Quarterly" in view_mode
+    divisor = 1e9 if scale_ref >= 1e9 else 1e6
+    unit_short = "B" if divisor == 1e9 else "M"
+    unit_label = ("מיליארד" if divisor == 1e9 else "מיליון") if is_he else ("Billion" if divisor == 1e9 else "Million")
 
-    last_year = hist_years[-1]
-    last_rev = df_hist.loc[last_year, rev_col] if (rev_col and rev_col in df_hist.columns and not pd.isna(df_hist.loc[last_year, rev_col])) else 0
-    last_ni = df_hist.loc[last_year, ni_col] if (ni_col and ni_col in df_hist.columns and not pd.isna(df_hist.loc[last_year, ni_col])) else 0
-    
-    divisor = 1e9 if max(abs(last_rev), abs(last_ni)) > 1e9 else 1e6
-    if st.session_state.language == 'he':
-        unit_label = "מיליארד" if divisor == 1e9 else "מיליון"
+    # Documented default growth rates derived directly from the displayed annual FY history (reproducible on screen!)
+    def_rev_g, rev_formula_txt, _rev_yoy = compute_documented_cagr(
+        raw_ann_revs, fy_labels, divisor=divisor, unit_suffix=unit_short, currency_sym=sym, fallback=0.10
+    )
+    def_ni_g, ni_formula_txt, _ni_yoy = compute_documented_cagr(
+        raw_ann_nis, fy_labels, divisor=divisor, unit_suffix=unit_short, currency_sym=sym, fallback=0.10
+    )
+
+    col_c1, col_c2, col_c3 = st.columns(3)
+    with col_c1:
+        rev_growth_pct = st.slider(
+            "קצב צמיחה שנתי חזוי להכנסות (%)" if is_he else "Projected Revenue Annual Growth (%)",
+            min_value=-40.0, max_value=60.0,
+            value=float(round(def_rev_g * 100.0, 1)),
+            step=0.1,
+            key=f"proj_rev_growth_{tkr_key}",
+        ) / 100.0
+    with col_c2:
+        ni_growth_pct = st.slider(
+            "קצב צמיחה שנתי חזוי לרווח נקי (%)" if is_he else "Projected Net Income Annual Growth (%)",
+            min_value=-40.0, max_value=60.0,
+            value=float(round(def_ni_g * 100.0, 1)),
+            step=0.1,
+            key=f"proj_ni_growth_{tkr_key}",
+        ) / 100.0
+    with col_c3:
+        horizon_quarters = st.selectbox(
+            "טווח תחזית (רבעונים)" if is_he else "Forecasting Horizon (Quarters)",
+            options=[4, 8, 12, 16],
+            index=2,
+            key=f"proj_horizon_{tkr_key}",
+        )
+
+    st.caption(
+        f"📐 **Default Growth Formula (derived directly from displayed FY history):**  \n"
+        f"• Revenue: `{rev_formula_txt}`  \n"
+        f"• Net Income: `{ni_formula_txt}`"
+    )
+
+    # Default to Annual (FY Total) so displayed history matches full-year / LTM scale immediately
+    view_mode = st.radio(
+        "בחר אופן תצוגה:" if is_he else "Select Visualization Mode:",
+        options=[
+            "שנתי (סך הכל שנתי — FY / TTM)" if is_he else "Annual (Full-Year FY & TTM)",
+            "רבעוני (רבעונים מדווחים + תחזית עתידית)" if is_he else "Quarterly (Reported Quarters + Future Forecast)",
+        ],
+        index=0,
+        horizontal=True,
+        key=f"proj_view_mode_{tkr_key}",
+    )
+    is_quarterly_mode = ("רבעוני" in view_mode) or ("Quarterly" in view_mode)
+
+    # Build typed PeriodValue lists for History & Future Forecast (strictly AFTER latest reported period!)
+    hist_periods: list[PeriodValue] = []
+    hist_ni_map: dict[str, float] = {}
+    forecast_periods: list[PeriodValue] = []
+    forecast_ni_map: dict[str, float] = {}
+
+    last_rep_y, last_rep_q, last_rep_lbl = latest_reported_quarter(df_q_work, df_a_work)
+
+    if not is_quarterly_mode:
+        # ANNUAL MODE: Full FY20XX actuals + TTM (if available) + Future FY(Est) anchored on LTM
+        for y, lbl, rv, nv in zip(hist_years, fy_labels, raw_ann_revs, raw_ann_nis):
+            if np.isfinite(rv):
+                hist_periods.append(PeriodValue(value=rv, kind=PeriodKind.ANNUAL, label=lbl, period_end=f"{int(y)}-12-31"))
+                hist_ni_map[lbl] = nv if np.isfinite(nv) else 0.0
+
+        base_rev_ann = ltm_rev_pv.value if (ltm_rev_pv and ltm_rev_pv.value > 0) else last_rev_fy
+        base_ni_ann = ltm_ni_pv.value if (ltm_ni_pv is not None) else last_ni_fy
+        if ltm_rev_pv and ltm_rev_pv.value > 0:
+            hist_periods.append(ltm_rev_pv)
+            hist_ni_map[ltm_rev_pv.label] = base_ni_ann
+
+        num_years = max(1, horizon_quarters // 4)
+        # Future annual fiscal years strictly after the latest completed FY (or current year if LTM is already in current year)
+        base_fy_anchor = max(last_full_fy, last_rep_y) if ltm_rev_pv else last_full_fy
+        future_yrs = generate_future_years(base_fy_anchor, num_years)
+        for idx_y, (_yr, _ylbl, _yend) in enumerate(future_yrs, start=1):
+            f_rev = base_rev_ann * ((1.0 + rev_growth_pct) ** idx_y)
+            f_ni = base_ni_ann * ((1.0 + ni_growth_pct) ** idx_y)
+            forecast_periods.append(PeriodValue(value=f_rev, kind=PeriodKind.ANNUAL, label=_ylbl, period_end=_yend))
+            forecast_ni_map[_ylbl] = f_ni
+
+        # Sanity check: Year-1 annual forecast ≈ LTM * (1 + g)
+        if forecast_periods and ltm_rev_pv:
+            ok_y1, warn_y1 = validate_year1_vs_ltm(forecast_periods[0].value, ltm_rev_pv.value, rev_growth_pct)
+            if not ok_y1:
+                st.warning(f"⚠️ {warn_y1}")
     else:
-        unit_label = "Billion" if divisor == 1e9 else "Million"
+        # QUARTERLY MODE: Actual reported quarters from df_fin_q (NEVER annual÷4 labeled as an annual year!)
+        used_actual_q = False
+        if df_q_work is not None and not df_q_work.empty and rev_col and rev_col in df_q_work.columns:
+            q_rows = []
+            for idx_q, row_q in df_q_work.iterrows():
+                pq = parse_quarter_label(idx_q)
+                rv_q = pd.to_numeric(row_q.get(rev_col), errors="coerce")
+                nv_q = pd.to_numeric(row_q.get(ni_col), errors="coerce") if (ni_col and ni_col in df_q_work.columns) else np.nan
+                if pq and pd.notna(rv_q) and np.isfinite(float(rv_q)):
+                    q_rows.append((pq[0], pq[1], f"{pq[0]}Q{pq[1]}", float(rv_q), float(nv_q) if pd.notna(nv_q) else 0.0))
+            q_rows.sort(key=lambda x: (x[0], x[1]))
+            q_recent = q_rows[-8:]
+            if q_recent:
+                used_actual_q = True
+                for qy, qq, qlbl, rv_q, nv_q in q_recent:
+                    hist_periods.append(PeriodValue(value=rv_q, kind=PeriodKind.QUARTERLY, label=qlbl, period_end=f"{qy}-{qq*3:02d}-28"))
+                    hist_ni_map[qlbl] = nv_q
 
-    rev_q_growth = (1 + rev_growth_pct)**(0.25) - 1 if rev_growth_pct > -1 else rev_growth_pct / 4.0
-    ni_q_growth = (1 + ni_growth_pct)**(0.25) - 1 if ni_growth_pct > -1 else ni_growth_pct / 4.0
+        if not used_actual_q:
+            # Explicit fallback ONLY when quarterly statements are unavailable — NEVER labeled as an annual year
+            st.info(
+                "ℹ️ דוחות רבעוניים מפורטים אינם זמינים — מוצג אומדן רבעוני מחושב (שנתי ÷ 4) בתיוג מפורש."
+                if is_he
+                else "ℹ️ Detailed quarterly statements unavailable — showing explicitly labeled estimated quarterly run-rate (Annual FY ÷ 4)."
+            )
+            for y, lbl, rv, nv in zip(hist_years, fy_labels, raw_ann_revs, raw_ann_nis):
+                if np.isfinite(rv):
+                    est_q_lbl = f"Est. Q ({lbl} ÷ 4)"
+                    hist_periods.append(PeriodValue(value=rv / 4.0, kind=PeriodKind.QUARTERLY, label=est_q_lbl, period_end=f"{int(y)}-12-31"))
+                    hist_ni_map[est_q_lbl] = (nv / 4.0) if np.isfinite(nv) else 0.0
 
-    hist_labels = [f"{y}" for y in hist_years]
-    
-    hist_rev_vals = [r / (1.0 if not is_quarterly_mode else 4.0) for r in df_hist[rev_col].tolist()] if rev_col else []
-    hist_ni_vals = [n / (1.0 if not is_quarterly_mode else 4.0) for n in df_hist[ni_col].tolist()] if ni_col else []
-    
-    proj_rev_q = []
-    proj_ni_q = []
-    
-    base_rev_q = last_rev / 4.0
-    base_ni_q = last_ni / 4.0
-    
-    for q in range(1, horizon_quarters + 1):
-        proj_rev_q.append(base_rev_q * ((1 + rev_q_growth) ** q))
-        proj_ni_q.append(base_ni_q * ((1 + ni_q_growth) ** q))
-        
-    forecast_labels = []
-    forecast_rev_vals = []
-    forecast_ni_vals = []
-    
-    if is_quarterly_mode:
-        for q in range(1, horizon_quarters + 1):
-            q_num = ((q - 1) % 4) + 1
-            yr_offset = (q - 1) // 4 + 1
-            forecast_labels.append(f"Q{q_num} {last_year + yr_offset}")
-            forecast_rev_vals.append(proj_rev_q[q - 1])
-            forecast_ni_vals.append(proj_ni_q[q - 1])
-    else:
-        num_years = horizon_quarters // 4
-        for y_offset in range(1, num_years + 1):
-            forecast_labels.append(f"{last_year + y_offset} (Est)")
-            q_start = (y_offset - 1) * 4
-            forecast_rev_vals.append(sum(proj_rev_q[q_start:q_start+4]))
-            forecast_ni_vals.append(sum(proj_ni_q[q_start:q_start+4]))
+        # Future quarters strictly AFTER latest reported quarter (never forecasting already-ended quarters!)
+        rev_q_growth = ((1.0 + rev_growth_pct) ** 0.25) - 1.0 if rev_growth_pct > -1.0 else rev_growth_pct / 4.0
+        ni_q_growth = ((1.0 + ni_growth_pct) ** 0.25) - 1.0 if ni_growth_pct > -1.0 else ni_growth_pct / 4.0
+        base_rev_q = (ltm_rev_pv.value / 4.0) if (ltm_rev_pv and ltm_rev_pv.value > 0) else (last_rev_fy / 4.0)
+        base_ni_q = (ltm_ni_pv.value / 4.0) if (ltm_ni_pv is not None) else (last_ni_fy / 4.0)
 
-    all_labels = hist_labels + forecast_labels
-    
+        future_qs = generate_future_quarters(last_rep_y, last_rep_q, horizon_quarters)
+        for q_step, (_qy, _qq, _qlbl, _qend) in enumerate(future_qs, start=1):
+            fq_rev = base_rev_q * ((1.0 + rev_q_growth) ** q_step)
+            fq_ni = base_ni_q * ((1.0 + ni_q_growth) ** q_step)
+            forecast_periods.append(PeriodValue(value=fq_rev, kind=PeriodKind.QUARTERLY, label=_qlbl, period_end=_qend))
+            forecast_ni_map[_qlbl] = fq_ni
+
+    hist_labels = [p.label for p in hist_periods]
+    hist_rev_vals = [p.value for p in hist_periods]
+    hist_ni_vals = [hist_ni_map.get(p.label, 0.0) for p in hist_periods]
+
+    forecast_labels = [p.label for p in forecast_periods]
+    forecast_rev_vals = [p.value for p in forecast_periods]
+    forecast_ni_vals = [forecast_ni_map.get(p.label, 0.0) for p in forecast_periods]
+
     hist_rev_scaled = [v / divisor for v in hist_rev_vals]
     hist_ni_scaled = [v / divisor for v in hist_ni_vals]
-    
     fore_rev_scaled = [v / divisor for v in forecast_rev_vals]
     fore_ni_scaled = [v / divisor for v in forecast_ni_vals]
-    
+
     fig = go.Figure()
-    
     fig.add_trace(go.Bar(
         x=hist_labels,
         y=hist_rev_scaled,
-        name="הכנסות (היסטוריה)" if st.session_state.language == 'he' else "Revenue (History)",
+        name="הכנסות (היסטוריה)" if is_he else "Revenue (History)",
         marker_color="#2962ff",
-        opacity=0.85
+        opacity=0.85,
     ))
-    
     fig.add_trace(go.Bar(
         x=forecast_labels,
         y=fore_rev_scaled,
-        name="הכנסות (תחזית)" if st.session_state.language == 'he' else "Revenue (Forecast)",
+        name="הכנסות (תחזית)" if is_he else "Revenue (Forecast)",
         marker_color="#089981",
-        opacity=0.85
+        opacity=0.85,
     ))
-    
     fig.add_trace(go.Scatter(
         x=hist_labels,
         y=hist_ni_scaled,
         mode="lines+markers",
-        name="רווח נקי (היסטוריה)" if st.session_state.language == 'he' else "Net Income (History)",
+        name="רווח נקי (היסטוריה)" if is_he else "Net Income (History)",
         line=dict(color="#f23645", width=3),
-        marker=dict(size=8, color="#f23645")
+        marker=dict(size=8, color="#f23645"),
     ))
-    
     fig.add_trace(go.Scatter(
         x=forecast_labels,
         y=fore_ni_scaled,
         mode="lines+markers",
-        name="רווח נקי (תחזית)" if st.session_state.language == 'he' else "Net Income (Forecast)",
+        name="רווח נקי (תחזית)" if is_he else "Net Income (Forecast)",
         line=dict(color="#ff7f0e", width=3, dash="dash"),
-        marker=dict(size=8, color="#ff7f0e")
+        marker=dict(size=8, color="#ff7f0e"),
     ))
-    
-    title_text = (
-        f"תחזית הכנסות ורווח נקי - {unit_label} {sym}"
-        if st.session_state.language == 'he' else
-        f"Revenue & Net Income Forecast - {unit_label} {sym}"
+
+    mode_tag = ("רבעוני" if is_he else "Quarterly") if is_quarterly_mode else ("שנתי" if is_he else "Annual")
+    chart_title = (
+        f"תחזית הכנסות ורווח נקי ({mode_tag}) - {unit_label} {sym}"
+        if is_he else
+        f"Revenue & Net Income Forecast ({mode_tag}) - {unit_label} {sym}"
     )
-    
     fig.update_layout(
-        title=f"<b>{title_text}</b>",
-        xaxis_title="רבעון / שנה" if st.session_state.language == 'he' else "Quarter / Year",
+        title=f"<b>{chart_title}</b>",
+        xaxis=dict(title="תקופה" if is_he else "Period", type="category"),
         yaxis_title=f"{unit_label} {sym}",
         barmode="group",
         hovermode="x unified",
         margin=dict(t=60, b=40, l=40, r=40),
-        legend=dict(orientation="h", yanchor="bottom", y=-0.2, xanchor="center", x=0.5)
+        legend=dict(orientation="h", yanchor="bottom", y=-0.2, xanchor="center", x=0.5),
     )
-    
     st.plotly_chart(fig, use_container_width=True)
-    
-    st.markdown(f"#### {'טבלת נתוני תחזית' if st.session_state.language == 'he' else 'Projection Data Table'}")
-    
+
+    st.markdown(f"#### {'טבלת נתוני תחזית' if is_he else 'Projection Data Table'}")
     table_data = []
-    for idx, yr in enumerate(hist_years):
+    for pv in hist_periods:
         table_data.append({
-            "Period": str(yr),
-            "Type": "היסטוריה" if st.session_state.language == 'he' else "History",
-            "Revenue": hist_rev_vals[idx],
-            "Net Income": hist_ni_vals[idx]
+            "Period": pv.label,
+            "Kind": pv.kind.value,
+            "Type": "היסטוריה" if is_he else "History",
+            "Revenue": pv.value,
+            "Net Income": hist_ni_map.get(pv.label, 0.0),
         })
-    for idx, lbl in enumerate(forecast_labels):
+    for pv in forecast_periods:
         table_data.append({
-            "Period": str(lbl),
-            "Type": "תחזית" if st.session_state.language == 'he' else "Forecast",
-            "Revenue": forecast_rev_vals[idx],
-            "Net Income": forecast_ni_vals[idx]
+            "Period": pv.label,
+            "Kind": pv.kind.value,
+            "Type": "תחזית" if is_he else "Forecast",
+            "Revenue": pv.value,
+            "Net Income": forecast_ni_map.get(pv.label, 0.0),
         })
-        
+
     df_table = pd.DataFrame(table_data)
     df_table["Period"] = df_table["Period"].astype(str)
-    
+
     rev_growths_table = []
     ni_growths_table = []
     for i in range(len(df_table)):
         row_type = df_table.loc[i, "Type"]
         if row_type in ["היסטוריה", "History"]:
-            if i == 0:
+            if i == 0 or df_table.loc[i, "Kind"] != df_table.loc[i - 1, "Kind"]:
                 rev_growths_table.append("-")
                 ni_growths_table.append("-")
             else:
-                prev_r = df_table.loc[i-1, "Revenue"]
+                prev_r = df_table.loc[i - 1, "Revenue"]
                 curr_r = df_table.loc[i, "Revenue"]
-                prev_n = df_table.loc[i-1, "Net Income"]
+                prev_n = df_table.loc[i - 1, "Net Income"]
                 curr_n = df_table.loc[i, "Net Income"]
-                
-                r_change = ((curr_r - prev_r) / prev_r * 100) if prev_r != 0 else 0
-                n_change = ((curr_n - prev_n) / prev_n * 100) if prev_n != 0 else 0
-                
+                r_change = ((curr_r - prev_r) / abs(prev_r) * 100.0) if abs(prev_r) > 1e-6 else 0.0
+                n_change = ((curr_n - prev_n) / abs(prev_n) * 100.0) if abs(prev_n) > 1e-6 else 0.0
                 rev_growths_table.append(f"{r_change:+.1f}%")
                 ni_growths_table.append(f"{n_change:+.1f}%")
         else:
-            r_change = rev_growth_pct * 100.0
-            n_change = ni_growth_pct * 100.0
-            label_suffix = " (שנתי)" if st.session_state.language == 'he' else " (YoY)"
-            rev_growths_table.append(f"{r_change:+.1f}%{label_suffix}")
-            ni_growths_table.append(f"{n_change:+.1f}%{label_suffix}")
-            
-    df_table[st.session_state.get("language","en") == "he" and "Revenue Growth" or "Revenue Growth"] = rev_growths_table
-    df_table[st.session_state.get("language","en") == "he" and "Net Income Growth" or "Net Income Growth"] = ni_growths_table
+            label_suffix = " (שנתי)" if is_he else " (Annualized)"
+            rev_growths_table.append(f"{rev_growth_pct * 100.0:+.1f}%{label_suffix}")
+            ni_growths_table.append(f"{ni_growth_pct * 100.0:+.1f}%{label_suffix}")
 
-    df_table["Revenue"] = df_table["Revenue"].apply(lambda x: f"{sym}{x/divisor:.2f} {unit_label}")
-    df_table["Net Income"] = df_table["Net Income"].apply(lambda x: f"{sym}{x/divisor:.2f} {unit_label}")
+    df_table["Revenue Growth"] = rev_growths_table
+    df_table["Net Income Growth"] = ni_growths_table
+    df_table["Revenue"] = df_table["Revenue"].apply(lambda x: f"{sym}{x / divisor:.2f} {unit_label}")
+    df_table["Net Income"] = df_table["Net Income"].apply(lambda x: f"{sym}{x / divisor:.2f} {unit_label}")
 
-    if st.session_state.language == 'he':
-        df_table.columns = ["תקופה", "סוג", "הכנסות", "רווח נקי", "צמיחת הכנסות", "צמיחת רווח"]
+    if is_he:
+        df_table.columns = ["תקופה", "סוג תקופה", "סטטוס", "הכנסות", "רווח נקי", "צמיחת הכנסות", "צמיחת רווח"]
     else:
-        df_table.columns = ["Period", "Type", "Revenue", "Net Income", "Revenue Growth", "Net Income Growth"]
+        df_table.columns = ["Period", "Basis", "Type", "Revenue", "Net Income", "Revenue Growth", "Net Income Growth"]
 
     st.dataframe(df_table, use_container_width=True, hide_index=True)
 
@@ -10241,7 +10299,7 @@ with _app_page_slot.container():
                         # TAB 9: FINANCIAL PROJECTIONS
                         # ==========================================
                         elif _active_dash_tab == "tab9":
-                            render_financial_forecasting_tab(df_fin_a, fin_curr=fin_curr, info=info)
+                            render_financial_forecasting_tab(df_fin_a, fin_curr=fin_curr, info=info, df_fin_q=df_fin_q, ticker_sym=ticker_input)
                             render_manual_valuation_calculator(info, df_fin_a, ticker_input, df_fin_q=df_fin_q)
                     commit_slot_key("_rendered_dash_section_key", _dash_sec_key)
 
