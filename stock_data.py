@@ -30,6 +30,7 @@ from transitions import (
     skeleton_header_html,
     skeleton_body_html,
     scroll_to_top_once,
+    scroll_to_anchor_once,
     build_company_header_html,
     begin_slot_transition,
     commit_slot_key,
@@ -8382,6 +8383,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                         st.session_state._saved_dash_tab = st.session_state.dashboard_active_tab
                         _sync_query_params()
 
+                    st.markdown('<div id="mlx-dash-tabs-anchor" style="height:1px;margin:0;padding:0;"></div>', unsafe_allow_html=True)
                     _active_dash_tab = st.radio(
                         "Dashboard Section",
                         options=_valid_dash_tabs,
@@ -8395,8 +8397,10 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                     st.markdown("<hr style='margin: 6px 0 14px 0; border-color: rgba(148,163,184,0.16);'/>", unsafe_allow_html=True)
 
                     # Fixed Dashboard section slot: switching between ANY of the 9 sections atomically unmounts old tab DOM
-                    # via keyed container and prefetches that section's data WHILE the skeleton is visibly displayed!
+                    # via keyed container, prefetches that section's data WHILE skeleton is displayed, and keeps scroll anchored
+                    # at the tab bar (never yanking the user back above Company Header / Economic Moat!).
                     _dash_section_slot = st.empty()
+                    _prev_dash_sec_key = str(st.session_state.get("_rendered_dash_section_key") or "")
                     _dash_sec_key = view_key("Dashboard", ticker_input, _active_dash_tab)
                     _sec_transitioned = begin_slot_transition(
                         _dash_section_slot,
@@ -8406,6 +8410,8 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                         include_header=False,
                         scroll=False,
                     )
+                    if _sec_transitioned and _prev_dash_sec_key.startswith(f"Dashboard|{str(ticker_input).strip().upper()}|"):
+                        scroll_to_anchor_once(_dash_sec_key, "mlx-dash-tabs-anchor", slot=_scroll_slot, top_offset_px=64)
                     if _sec_transitioned:
                         try:
                             if _active_dash_tab == "tab1":

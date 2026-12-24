@@ -74,7 +74,7 @@ def inject_transition_css() -> None:
             "/* Frame-0 stale protection: hide stale content AND paint an animated skeleton shimmer instead of a blank void */"
             "[data-testid='stMain'] [data-stale='true']:not([class*='st-key-mlx_']){"
             "visibility:hidden !important;pointer-events:none !important;}"
-            "[class*='st-key-mlx_sec_']{min-height:75vh;}"
+            "[class*='st-key-mlx_sec_']{min-height:85vh;overflow-anchor:none;}"
             "[class*='st-key-mlx_'][data-stale='true']:not(:has(.mlx-skel-banner)),"
             "[class*='st-key-mlx_']:has(> [data-testid='stVerticalBlock'] > [data-stale='true']):not(:has(.mlx-skel-banner)),"
             "[class*='st-key-mlx_']:has(> [data-testid='stVerticalBlock']:empty){"
@@ -165,6 +165,59 @@ def scroll_to_top_once(key: str, slot: Any = None) -> None:
         "requestAnimationFrame(_stTop);"
         "setTimeout(_stTop,60);"
         "setTimeout(_stTop,180);"
+        "})();"
+        "</script>"
+    )
+    if slot is not None:
+        with slot.container():
+            components.html(_js_html, height=0)
+    else:
+        components.html(_js_html, height=0)
+
+
+def scroll_to_anchor_once(key: str, anchor_id: str, slot: Any = None, top_offset_px: int = 64) -> None:
+    """
+    Pin the viewport scroll smoothly to `anchor_id` (e.g. Dashboard section tab bar) ONCE when `key` changes,
+    preventing Streamlit's ~196ms rerun scroll-to-top reset from yanking the user back above Economic Moat.
+    """
+    if not key or not anchor_id:
+        return
+    if st.session_state.get("_last_scroll_key") == key:
+        return
+    st.session_state["_last_scroll_key"] = key
+    safe_key_js = _html.escape(key).replace("'", "")
+    safe_anc_js = _html.escape(anchor_id).replace("'", "")
+    _off = int(top_offset_px)
+    _js_html = (
+        f"<!-- anchor:{safe_key_js} -->"
+        "<script>"
+        "(function(){"
+        "function _pinAnchor(){"
+        "try{"
+        "var doc=window.parent.document;"
+        f"var el=doc.getElementById('{safe_anc_js}');"
+        "if(!el)return;"
+        "var cands=[doc.querySelector('[data-testid=\"stMain\"]'),doc.querySelector('[data-testid=\"stAppViewContainer\"]'),doc.querySelector('section.main'),doc.documentElement];"
+        "var sc=null;"
+        "for(var i=0;i<cands.length;i++){"
+        "if(cands[i] && cands[i].scrollHeight > cands[i].clientHeight + 20){sc=cands[i];break;}"
+        "}"
+        "if(sc){"
+        "var er=el.getBoundingClientRect();"
+        "var sr=(sc===doc.documentElement)?{top:0}:sc.getBoundingClientRect();"
+        f"var tgt=sc.scrollTop+(er.top-sr.top)-{_off};"
+        "if(tgt<0)tgt=0;"
+        "if(Math.abs(sc.scrollTop-tgt)>12){sc.scrollTo({top:tgt,left:0,behavior:'instant'});}"
+        "}else{"
+        "el.scrollIntoView({behavior:'instant',block:'start'});"
+        "}"
+        "}catch(e){}"
+        "}"
+        "_pinAnchor();"
+        "requestAnimationFrame(_pinAnchor);"
+        "setTimeout(_pinAnchor,80);"
+        "setTimeout(_pinAnchor,220);"
+        "setTimeout(_pinAnchor,420);"
         "})();"
         "</script>"
     )
