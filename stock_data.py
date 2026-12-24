@@ -61,6 +61,7 @@ from periods import (
 )
 from metrics_registry import (
     DCF_GROWTH_CAP_PCT,
+    PROJECTION_GROWTH_CAP_PCT,
     METRICS,
     TM_ACCURATE_MAX_ERR_PCT,
     TM_ROUGH_MAX_ERR_PCT,
@@ -1560,19 +1561,20 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
     unit_short = "B" if divisor == 1e9 else "M"
     unit_label = ("מיליארד" if divisor == 1e9 else "מיליון") if is_he else ("Billion" if divisor == 1e9 else "Million")
 
-    # Documented default growth rates derived directly from the displayed annual FY history (reproducible on screen!)
+    # Documented default growth rates capped at PROJECTION_GROWTH_CAP_PCT (28%) to match Valuation guardrails
+    _proj_cap_dec = PROJECTION_GROWTH_CAP_PCT / 100.0
     def_rev_g, rev_formula_txt, _rev_yoy = compute_documented_cagr(
-        raw_ann_revs, fy_labels, divisor=divisor, unit_suffix=unit_short, currency_sym=sym, fallback=0.10
+        raw_ann_revs, fy_labels, divisor=divisor, unit_suffix=unit_short, currency_sym=sym, fallback=0.10, max_cap=_proj_cap_dec
     )
     def_ni_g, ni_formula_txt, _ni_yoy = compute_documented_cagr(
-        raw_ann_nis, fy_labels, divisor=divisor, unit_suffix=unit_short, currency_sym=sym, fallback=0.10
+        raw_ann_nis, fy_labels, divisor=divisor, unit_suffix=unit_short, currency_sym=sym, fallback=0.10, max_cap=_proj_cap_dec
     )
 
     col_c1, col_c2, col_c3 = st.columns(3)
     with col_c1:
         rev_growth_pct = st.slider(
             "קצב צמיחה שנתי חזוי להכנסות (%)" if is_he else "Projected Revenue Annual Growth (%)",
-            min_value=-40.0, max_value=60.0,
+            min_value=-30.0, max_value=40.0,
             value=float(round(def_rev_g * 100.0, 1)),
             step=0.1,
             key=f"proj_rev_growth_{tkr_key}",
@@ -1580,7 +1582,7 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
     with col_c2:
         ni_growth_pct = st.slider(
             "קצב צמיחה שנתי חזוי לרווח נקי (%)" if is_he else "Projected Net Income Annual Growth (%)",
-            min_value=-40.0, max_value=60.0,
+            min_value=-30.0, max_value=40.0,
             value=float(round(def_ni_g * 100.0, 1)),
             step=0.1,
             key=f"proj_ni_growth_{tkr_key}",
@@ -1594,7 +1596,7 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
         )
 
     st.caption(
-        f"📐 **Default Growth Formula (derived directly from displayed FY history):**  \n"
+        f"📐 **Default Growth Formula (capped at +{PROJECTION_GROWTH_CAP_PCT:.0f}% to match Valuation guardrails):**  \n"
         f"• Revenue: `{rev_formula_txt}`  \n"
         f"• Net Income: `{ni_formula_txt}`"
     )
@@ -1621,7 +1623,7 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
     last_rep_y, last_rep_q, last_rep_lbl = latest_reported_quarter(df_q_work, df_a_work)
 
     if not is_quarterly_mode:
-        # ANNUAL MODE: Full FY20XX actuals + TTM (if available) + Future FY(Est) anchored on LTM
+        # ANNUAL MODE: Full FY20XX actuals + continuous current/in-progress year (e.g. FY2026 Est, NEVER skipped!) + future FY(Est)
         for y, lbl, rv, nv in zip(hist_years, fy_labels, raw_ann_revs, raw_ann_nis):
             if np.isfinite(rv):
                 hist_periods.append(PeriodValue(value=rv, kind=PeriodKind.ANNUAL, label=lbl, period_end=f"{int(y)}-12-31"))
@@ -1634,17 +1636,33 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
             hist_ni_map[ltm_rev_pv.label] = base_ni_ann
 
         num_years = max(1, horizon_quarters // 4)
-        # Future annual fiscal years strictly after the latest completed FY (or current year if LTM is already in current year)
-        base_fy_anchor = max(last_full_fy, last_rep_y) if ltm_rev_pv else last_full_fy
-        future_yrs = generate_future_years(base_fy_anchor, num_years)
-        for idx_y, (_yr, _ylbl, _yend) in enumerate(future_yrs, start=1):
-            f_rev = base_rev_ann * ((1.0 + rev_growth_pct) ** idx_y)
-            f_ni = base_ni_ann * ((1.0 + ni_growth_pct) ** idx_y)
-            forecast_periods.append(PeriodValue(value=f_rev, kind=PeriodKind.ANNUAL, label=_ylbl, period_end=_yend))
-            forecast_ni_map[_ylbl] = f_ni
+        # Continuous year sequence starting immediately at last_full_fy + 1 (e.g. FY2026 when FY2025 is last full FY — zero skipped year!)
+        cur_yr_in_prog = last_full_fy + 1
+        _has_partial_cur = bool(ltm_rev_pv and last_rep_y == cur_yr_in_prog and last_rep_q < 4)
+        if _has_partial_cur:
+            # Estimate remaining fraction of current fiscal year smoothly from LTM run-rate (1 - last_rep_q/4 quarters remaining)
+            rem_frac = (4 - last_rep_q) / 4.0
+            fy_cur_rev = base_rev_ann * ((1.0 + rev_growth_pct) ** rem_frac)
+            fy_cur_ni = base_ni_ann * ((1.0 + ni_growth_pct) ** rem_frac)
+            cur_lbl = f"FY{cur_yr_in_prog} (Est · {last_rep_q}Q YTD+)"
+            forecast_periods.append(PeriodValue(value=fy_cur_rev, kind=PeriodKind.ANNUAL, label=cur_lbl, period_end=f"{cur_yr_in_prog}-12-31"))
+            forecast_ni_map[cur_lbl] = fy_cur_ni
+            future_yrs = generate_future_years(cur_yr_in_prog, max(1, num_years - 1))
+            for idx_y, (_yr, _ylbl, _yend) in enumerate(future_yrs, start=1):
+                f_rev = fy_cur_rev * ((1.0 + rev_growth_pct) ** idx_y)
+                f_ni = fy_cur_ni * ((1.0 + ni_growth_pct) ** idx_y)
+                forecast_periods.append(PeriodValue(value=f_rev, kind=PeriodKind.ANNUAL, label=_ylbl, period_end=_yend))
+                forecast_ni_map[_ylbl] = f_ni
+        else:
+            future_yrs = generate_future_years(last_full_fy, num_years)
+            for idx_y, (_yr, _ylbl, _yend) in enumerate(future_yrs, start=1):
+                f_rev = base_rev_ann * ((1.0 + rev_growth_pct) ** idx_y)
+                f_ni = base_ni_ann * ((1.0 + ni_growth_pct) ** idx_y)
+                forecast_periods.append(PeriodValue(value=f_rev, kind=PeriodKind.ANNUAL, label=_ylbl, period_end=_yend))
+                forecast_ni_map[_ylbl] = f_ni
 
-        # Sanity check: Year-1 annual forecast ≈ LTM * (1 + g)
-        if forecast_periods and ltm_rev_pv:
+        # Sanity check: first full-year forecast ≈ LTM * (1 + g)
+        if forecast_periods and ltm_rev_pv and not _has_partial_cur:
             ok_y1, warn_y1 = validate_year1_vs_ltm(forecast_periods[0].value, ltm_rev_pv.value, rev_growth_pct)
             if not ok_y1:
                 st.warning(f"⚠️ {warn_y1}")
@@ -1811,8 +1829,18 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
 
     st.dataframe(df_table, use_container_width=True, hide_index=True)
 
+    # Return synced base LTM & slider growth so Manual Valuation Calculator below uses IDENTICAL inputs (Stage 4 P0-4)
+    _synced_ltm_rev_usd = ltm_rev_pv.value if (ltm_rev_pv and ltm_rev_pv.value > 0) else last_rev_fy
+    _synced_ltm_ni_usd = ltm_ni_pv.value if (ltm_ni_pv is not None) else last_ni_fy
+    return {
+        "base_rev_usd": float(_synced_ltm_rev_usd) if _synced_ltm_rev_usd else None,
+        "base_ni_usd": float(_synced_ltm_ni_usd) if _synced_ltm_ni_usd else None,
+        "rev_growth_pct": float(round(rev_growth_pct * 100.0, 1)),
+        "ltm_label": ltm_rev_pv.label if ltm_rev_pv else f"FY{last_full_fy}",
+    }
 
-def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=None):
+
+def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=None, synced_proj: dict = None):
     """
     Manual Valuation Calculator — Bull / Base / Bear scenarios.
     Auto-populates from live ticker data (using full 12-Month LTM revenue & net income,
@@ -1908,9 +1936,19 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
     base_margin = (net_income / base_rev * 100) if base_rev > 0 else (info.get('profitMargins', 0.15) * 100)
     base_margin = max(min(base_margin, 60.0), -30.0)
 
-    # Auto-derive realistic recent revenue growth (prefer LTM YoY -> recent 3Y CAGR -> Yahoo revenueGrowth)
+    # Sync Base Revenue (LTM) & Revenue Growth directly from Projections sliders above so Manual Check matches 100%!
+    if isinstance(synced_proj, dict) and synced_proj.get("base_rev_usd") and synced_proj["base_rev_usd"] > 0:
+        base_rev_b = float(synced_proj["base_rev_usd"]) / 1e9
+        if synced_proj.get("ltm_label"):
+            ltm_source_note = f"{synced_proj['ltm_label']} (synced with Projections)"
+        if synced_proj.get("base_ni_usd") is not None:
+            base_margin = max(min((float(synced_proj["base_ni_usd"]) / float(synced_proj["base_rev_usd"])) * 100.0, 60.0), -30.0)
+
+    # Auto-derive realistic recent revenue growth (prefer synced Projections slider -> LTM YoY -> Yahoo revenueGrowth)
     auto_rev_growth = None
-    if df_fin_q is not None and not df_fin_q.empty:
+    if isinstance(synced_proj, dict) and synced_proj.get("rev_growth_pct") is not None:
+        auto_rev_growth = float(synced_proj["rev_growth_pct"])
+    if auto_rev_growth is None and df_fin_q is not None and not df_fin_q.empty:
         rev_col_q = 'Total Revenue' if 'Total Revenue' in df_fin_q.columns else (
             'Operating Revenue' if 'Operating Revenue' in df_fin_q.columns else None)
         if rev_col_q:
@@ -10480,8 +10518,8 @@ with _app_page_slot.container():
                         # TAB 9: FINANCIAL PROJECTIONS
                         # ==========================================
                         elif _active_dash_tab == "tab9":
-                            render_financial_forecasting_tab(df_fin_a, fin_curr=fin_curr, info=info, df_fin_q=df_fin_q, ticker_sym=ticker_input)
-                            render_manual_valuation_calculator(info, df_fin_a, ticker_input, df_fin_q=df_fin_q)
+                            _synced_proj_out = render_financial_forecasting_tab(df_fin_a, fin_curr=fin_curr, info=info, df_fin_q=df_fin_q, ticker_sym=ticker_input)
+                            render_manual_valuation_calculator(info, df_fin_a, ticker_input, df_fin_q=df_fin_q, synced_proj=_synced_proj_out)
                     commit_slot_key("_rendered_dash_section_key", _dash_sec_key)
 
                 else:

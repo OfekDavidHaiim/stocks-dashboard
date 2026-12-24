@@ -184,13 +184,15 @@ def compute_documented_cagr(
     unit_suffix: str = "B",
     currency_sym: str = "$",
     fallback: float = 0.10,
-    min_cap: float = -0.40,
-    max_cap: float = 0.60,
+    min_cap: float = -0.30,
+    max_cap: float = 0.28,
 ) -> Tuple[float, str, Optional[float]]:
     """
-    Compute true CAGR from the exact displayed annual series (start -> end) plus latest 1Y YoY.
-    Returns (clamped_cagr, formula_explanation, latest_yoy_or_none).
-    Guaranteed reproducible from the numbers displayed on screen.
+    Compute a realistic, capped default growth rate directly from the displayed annual series
+    (capped at max_cap=28% to match Valuation guardrails, and dampened when latest 1Y YoY
+    diverges sharply downward from historical CAGR — e.g. Net Income falling -9.2% YoY).
+    Returns (default_rate, transparent_formula_text, latest_yoy_or_none).
+    Guaranteed 100% reproducible from the displayed numbers on screen.
     """
     clean = [
         (float(v), str(l))
@@ -206,15 +208,30 @@ def compute_documented_cagr(
         start_v, start_l = clean[0]
         end_v, end_l = clean[-1]
         raw_cagr = (end_v / start_v) ** (1.0 / n) - 1.0
-        clamped = max(min_cap, min(max_cap, raw_cagr))
-        cap_note = f" (capped from {raw_cagr * 100:+.1f}%)" if abs(clamped - raw_cagr) > 1e-4 else ""
-        yoy_note = f" | Latest 1Y YoY ({clean[-2][1]} → {end_l}): {latest_yoy * 100:+.1f}%" if latest_yoy is not None else ""
+        capped_cagr = max(min_cap, min(max_cap, raw_cagr))
+        cap_note = f" (capped at {max_cap * 100:.0f}% from {raw_cagr * 100:+.1f}%)" if raw_cagr > max_cap + 1e-4 else (
+            f" (floored at {min_cap * 100:.0f}% from {raw_cagr * 100:+.1f}%)" if raw_cagr < min_cap - 1e-4 else ""
+        )
+
+        # If latest 1Y YoY decelerated sharply (e.g. negative YoY or < half of capped CAGR), blend 50/50 cleanly
+        final_rate = capped_cagr
+        blend_note = ""
+        if latest_yoy is not None:
+            yoy_clamped = max(min_cap, min(max_cap, latest_yoy))
+            if (latest_yoy < 0 and capped_cagr > 0) or (capped_cagr > 0.08 and latest_yoy < capped_cagr * 0.5):
+                final_rate = round(0.5 * capped_cagr + 0.5 * yoy_clamped, 4)
+                blend_note = (
+                    f" → Blended 50/50 with Latest 1Y YoY ({latest_yoy * 100:+.1f}%) = {final_rate * 100:+.1f}%"
+                )
+            else:
+                blend_note = f" | Latest 1Y YoY ({clean[-2][1]} → {end_l}): {latest_yoy * 100:+.1f}%"
+
         formula = (
             f"{n}Y CAGR ({start_l} {currency_sym}{start_v / divisor:.2f}{unit_suffix} → "
             f"{end_l} {currency_sym}{end_v / divisor:.2f}{unit_suffix}): "
-            f"({end_v / divisor:.2f} / {start_v / divisor:.2f})^(1/{n}) − 1 = {clamped * 100:+.1f}%{cap_note}{yoy_note}"
+            f"({end_v / divisor:.2f} / {start_v / divisor:.2f})^(1/{n}) − 1 = {capped_cagr * 100:+.1f}%{cap_note}{blend_note}"
         )
-        return float(clamped), formula, latest_yoy
+        return float(final_rate), formula, latest_yoy
 
     if latest_yoy is not None:
         clamped = max(min_cap, min(max_cap, latest_yoy))

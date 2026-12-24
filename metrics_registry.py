@@ -15,8 +15,9 @@ from typing import Optional
 import math
 
 
-# Single institutional guardrail enforced inside calculate_valuations & explained on Tab 4 + Tab 5
+# Single institutional guardrails enforced inside Valuation Engine & Projections
 DCF_GROWTH_CAP_PCT: float = 18.0
+PROJECTION_GROWTH_CAP_PCT: float = 28.0
 DCF_TERMINAL_GROWTH_PCT: float = 2.5
 
 
