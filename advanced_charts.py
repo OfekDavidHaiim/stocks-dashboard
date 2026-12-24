@@ -214,9 +214,9 @@ def create_sankey_income_statement(
         return None
 
     title_txt = (
-        f"🌊 זרימת דוח רווח והפסד (Sankey) — {ticker_symbol} ({selected_period})"
-        if is_he
-        else f"🌊 Income Statement Flow (Sankey) — {ticker_symbol} ({selected_period})"
+        f"{ticker_symbol} · {selected_period} ({currency_sym})"
+        if not is_he
+        else f"{ticker_symbol} · {selected_period} ({currency_sym})"
     )
 
     fig = go.Figure(data=[go.Sankey(
@@ -618,9 +618,9 @@ def create_valuation_bands_chart(
     ))
 
     chart_title = (
-        f"📈 רצועות שווי היסטוריות ({band_metric}) — {ticker_symbol} (10 שנים)"
+        f"{ticker_symbol} · מכפילי {band_metric} היסטוריים (10 שנים)"
         if is_he
-        else f"📈 10-Year Historical Valuation Price Bands ({band_metric}) — {ticker_symbol}"
+        else f"{ticker_symbol} · {band_metric} Historical Multiple Bands (10Y)"
     )
 
     fig.update_layout(
@@ -1157,15 +1157,15 @@ def create_earnings_surprise_chart(
 
     if is_single_q:
         title_txt = (
-            f"🎯 רבעון מדווח אחרון בלבד (Latest Quarter Only) — {ticker_symbol}"
+            f"{ticker_symbol} · רבעון מדווח אחרון בלבד"
             if is_he
-            else f"🎯 Latest Reported Quarter Only (Earnings Surprise Snapshot) — {ticker_symbol}"
+            else f"{ticker_symbol} · Latest Reported Quarter Snapshot"
         )
     else:
         title_txt = (
-            f"🎯 מעקב דוחות רבעוניים ({len(df)} רבעונים קלנדריים), הפתעות EPS ותגובת מניה — {ticker_symbol}"
+            f"{ticker_symbol} · {len(df)} רבעונים קלנדריים שהסתיימו"
             if is_he
-            else f"🎯 Earnings Surprise History ({len(df)} Calendar Quarters) & 1D Reaction — {ticker_symbol}"
+            else f"{ticker_symbol} · {len(df)} Completed Calendar Quarters"
         )
 
     fig.update_layout(

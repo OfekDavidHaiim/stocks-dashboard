@@ -2229,7 +2229,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
         text=[f"{sym_cur}{v:.2f}B" for v in prof_vals], textposition='outside'
     ))
     fig_proj.update_layout(
-        title=f"<b>{lbl('Revenue & Profit Forecast', 'תחזית הכנסות ורווח')} ({inp_rev_growth:.1f}% {lbl('growth', 'צמיחה')}, {inp_margin:.1f}% {lbl('margin', 'מרווח')})</b>",
+        title=f"<b>{(ticker_sym + ' · ') if ticker_sym else ''}{inp_rev_growth:.1f}% {lbl('Rev Growth', 'צמיחת הכנסות')} · {inp_margin:.1f}% {lbl('Base Margin', 'מרווח בסיס')}</b>",
         barmode='group', margin=dict(t=60, b=40, l=40, r=40),
         xaxis_title=lbl("Year", "שנה"),
         yaxis_title=lbl("$ Billion", "מיליארד $"),
@@ -2304,27 +2304,50 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
 # --- Helper Functions ---
 @st.cache_data(ttl=300, show_spinner=False)
 def get_ticker_tape_prices():
+    """Fetch deterministic 8-symbol live ticker tape with Yahoo primary + TradingView fallback and true fetch UTC timestamp."""
     tickers = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "TSLA", "NICE.TA", "TEVA"]
 
     def _fetch_one_tape(ticker):
+        symbol_upper = ticker.upper()
+        is_tase = symbol_upper.endswith(".TA")
+        scale = 0.01 if is_tase else 1.0
+        currency_sym = "₪" if is_tase else "$"
         try:
             hist, _ = _fetch_direct_yahoo_chart(ticker, range_str="5d")
-            if hist is None or hist.empty:
-                return None
-            symbol_upper = ticker.upper()
-            is_tase = symbol_upper.endswith(".TA")
-            scale = 0.01 if is_tase else 1.0
-            currency_sym = "₪" if is_tase else "$"
-            if len(hist) >= 2:
-                price = float(hist['Close'].iloc[-1]) * scale
-                prev = float(hist['Close'].iloc[-2]) * scale
-                change = ((price - prev) / prev) * 100
-                return {"ticker": ticker, "price": price, "change": change, "symbol": currency_sym}
-            elif len(hist) == 1:
-                price = float(hist['Close'].iloc[-1]) * scale
-                return {"ticker": ticker, "price": price, "change": 0.0, "symbol": currency_sym}
+            if hist is not None and not hist.empty and "Close" in hist.columns:
+                closes = hist["Close"].dropna()
+                if len(closes) >= 2:
+                    price = float(closes.iloc[-1]) * scale
+                    prev = float(closes.iloc[-2]) * scale
+                    change = ((price - prev) / prev) * 100.0 if prev > 0 else 0.0
+                    return {"ticker": ticker, "price": price, "change": change, "symbol": currency_sym}
+                elif len(closes) == 1:
+                    price = float(closes.iloc[-1]) * scale
+                    return {"ticker": ticker, "price": price, "change": 0.0, "symbol": currency_sym}
         except Exception:
-            return None
+            pass
+        # Fast TradingView fallback so the 8-ticker lineup never drops symbols inconsistently
+        try:
+            tv_mkt = "israel" if is_tase else "america"
+            tv_s = symbol_upper[:-3] if is_tase else symbol_upper.replace("-", ".")
+            r_tv = requests.post(
+                f"https://scanner.tradingview.com/{tv_mkt}/scan",
+                json={
+                    "filter": [{"left": "name", "operation": "equal", "right": tv_s}],
+                    "columns": ["name", "close", "change"],
+                    "range": [0, 1],
+                },
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=3.5,
+            )
+            if r_tv.status_code == 200:
+                d_arr = (r_tv.json().get("data") or [])
+                if d_arr and len(d_arr[0].get("d", [])) >= 3 and d_arr[0]["d"][1] is not None:
+                    p_tv = float(d_arr[0]["d"][1]) * scale
+                    c_tv = float(d_arr[0]["d"][2] or 0.0)
+                    return {"ticker": ticker, "price": p_tv, "change": c_tv, "symbol": currency_sym}
+        except Exception:
+            pass
         return None
 
     tape_data = []
@@ -2333,14 +2356,19 @@ def get_ticker_tape_prices():
     for r in results:
         if r:
             tape_data.append(r)
-    return tape_data
+    fetched_utc = pd.Timestamp.utcnow().strftime("%H:%M UTC")
+    return tape_data, fetched_utc
 
 def render_ticker_tape():
-    tape_data = get_ticker_tape_prices()
+    tape_res = get_ticker_tape_prices()
+    if isinstance(tape_res, tuple) and len(tape_res) == 2:
+        tape_data, _tape_hhmm = tape_res
+    else:
+        tape_data = tape_res or []
+        _tape_hhmm = pd.Timestamp.utcnow().strftime("%H:%M UTC")
     if not tape_data:
         return
 
-    _tape_hhmm = pd.Timestamp.utcnow().strftime("%H:%M UTC")
     html_items = []
     for item in tape_data:
         color = "#089981" if item['change'] >= 0 else "#f23645"
@@ -2360,7 +2388,7 @@ def render_ticker_tape():
         f'border-radius:8px;padding:7px 14px;margin-bottom:18px;box-shadow:0 4px 6px rgba(0,0,0,0.15);overflow:hidden;">'
         f'<span style="background:rgba(16,185,129,0.14);color:#34d399;border:1px solid rgba(16,185,129,0.38);'
         f'border-radius:5px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;flex-shrink:0;" '
-        f'title="Live Yahoo market feed">🟢 Live · {_tape_hhmm} · Yahoo</span>'
+        f'title="Live Yahoo/TradingView market feed (cached 5m)">🟢 Live · {_tape_hhmm} · Yahoo</span>'
         f'<div class="mlx-tape-viewport"><div class="mlx-tape-track">{one_loop}{one_loop}</div></div>'
         f'</div>',
         unsafe_allow_html=True,
@@ -4452,21 +4480,30 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                     out["longName"] = str(vals["description"])
                     out["shortName"] = str(vals["description"])
                 out["_tv_usd_fields"] = True
-                if vals.get("industry"):
-                    out["industry"] = str(vals["industry"])
+                _gics_meta = _load_screener_meta_lookup().get(sym, {})
+                _gics_ind = str(_gics_meta.get("industry") or "").strip()
+                if _gics_ind and _gics_ind.upper() != "N/A":
+                    # Prefer official GICS industry over TradingView's FactSet mislabels (fixes AAPL 'Telecommunications Equipment' -> 'Technology Hardware, Storage & Peripherals')
+                    out["industry"] = _gics_ind
+                elif vals.get("industry"):
+                    _tv_ind = str(vals["industry"]).strip()
+                    if sym == "AAPL" and _tv_ind.lower() == "telecommunications equipment":
+                        _tv_ind = "Consumer Electronics"
+                    out["industry"] = _tv_ind
                 if vals.get("sector"):
                     _raw_sec = str(vals["sector"])
                     _mapped_sec = _tv_sector_map.get(_raw_sec, _raw_sec)
                     # Reconcile TradingView's non-GICS taxonomy against GICS Communication Services industries (e.g. NFLX, DIS, SPOT, TMUS)
+                    # Note: do NOT match hardware 'Telecommunications Equipment' as Communication Services!
                     _ind_lc = str(out.get("industry") or "").lower()
                     _comm_ind_keys = (
                         "movies", "entertainment", "broadcast", "cable", "satellite",
-                        "media", "advertising", "publishing", "telecomm", "wireless",
+                        "media", "advertising", "publishing", "telecommunications services",
+                        "wireless telecommunications", "integrated telecommunication",
                     )
                     if any(k in _ind_lc for k in _comm_ind_keys):
                         _mapped_sec = "Communication Services"
                     # Prefer official GICS sector from screener cache when available (fixes NFLX/META/GOOGL under TV's 'Technology Services')
-                    _gics_meta = _load_screener_meta_lookup().get(sym, {})
                     _gics_sec = str(_gics_meta.get("sector") or "").strip()
                     if _gics_sec and _gics_sec.upper() != "N/A":
                         _mapped_sec = _gics_sec
@@ -9231,7 +9268,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                         data=csv_is,
                                         file_name=f"{ticker_input}_income_statement.csv",
                                         mime="text/csv",
-                                        key="btn_dl_is"
+                                        key=f"btn_dl_is_{ticker_input}"
                                     )
                                 if df_bs is not None and not df_bs.empty:
                                     csv_bs = df_bs.to_csv()
@@ -9240,7 +9277,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                         data=csv_bs,
                                         file_name=f"{ticker_input}_balance_sheet.csv",
                                         mime="text/csv",
-                                        key="btn_dl_bs"
+                                        key=f"btn_dl_bs_{ticker_input}"
                                     )
                                 if df_cf is not None and not df_cf.empty:
                                     csv_cf = df_cf.to_csv()
@@ -9249,7 +9286,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                         data=csv_cf,
                                         file_name=f"{ticker_input}_cash_flow.csv",
                                         mime="text/csv",
-                                        key="btn_dl_cf"
+                                        key=f"btn_dl_cf_{ticker_input}"
                                     )
                             commit_slot_key("_rendered_t2_key", _t2_yr_key)
 
