@@ -494,6 +494,126 @@ MOBILE_CSS = """<style>
         color: #ffffff !important;
         font-weight: 700 !important;
     }
+
+    /* ========================================================================
+       STEP 5: MOBILE-FRIENDLY TABLES — SCREENER CARDS, WATCHLIST & PORTFOLIO STICKY COL
+       ======================================================================== */
+    .mlx-mobile-scroll-hint {
+        display: block !important;
+        font-size: 12.5px !important;
+        color: #93c5fd !important;
+        background: rgba(41, 98, 255, 0.12) !important;
+        border: 1px solid rgba(41, 98, 255, 0.30) !important;
+        border-radius: 6px !important;
+        padding: 5px 10px !important;
+        margin-bottom: 6px !important;
+        font-weight: 600 !important;
+    }
+
+    /* Screener Top 5 Spotlight Cards -> compact 2-col grid on phone */
+    [class*="st-key-mlx_spot_"] [data-testid="stHorizontalBlock"] {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+    }
+    [class*="st-key-mlx_spot_"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        width: 100% !important;
+        min-width: 0 !important;
+        flex: unset !important;
+    }
+
+    /* Screener Top 20 Leaderboard: hide detached 14-col header & convert each row into a labeled 2-col card */
+    [class*="st-key-mlx_lb_hdr_"] {
+        display: none !important;
+    }
+    [class*="st-key-mlx_lb_row_"] [data-testid="stHorizontalBlock"] {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 6px !important;
+        background: #1c2030 !important;
+        border: 1px solid #2a2e39 !important;
+        border-radius: 10px !important;
+        padding: 10px !important;
+        margin-bottom: 10px !important;
+    }
+    [class*="st-key-mlx_lb_row_"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        width: 100% !important;
+        min-width: 0 !important;
+        flex: unset !important;
+    }
+    /* Hide secondary low-priority columns inside compact mobile card (still in 15-Metric Breakdown below) */
+    [class*="st-key-mlx_lb_row_"] [data-testid="stColumn"]:has(.mlx-lb-secondary) {
+        display: none !important;
+    }
+    /* Span Company name & Open Dashboard button full width across the 2-col card */
+    [class*="st-key-mlx_lb_row_"] [data-testid="stColumn"]:nth-child(3),
+    [class*="st-key-mlx_lb_row_"] [data-testid="stColumn"]:last-child {
+        grid-column: 1 / -1 !important;
+    }
+    .mlx-lb-cell[data-lbl]::before {
+        content: attr(data-lbl) ": ";
+        color: #94a3b8;
+        font-weight: 600;
+        font-size: 12px;
+    }
+    .mlx-lb-cell {
+        text-align: left !important;
+        font-size: 13.5px !important;
+        padding: 6px 8px !important;
+    }
+
+    /* Watchlist Row: Full-width Card on Row 1 + [ Analyze | Trash(56px) ] side-by-side on Row 2 */
+    [class*="st-key-mlx_wl_row_"] [data-testid="stHorizontalBlock"] {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1fr) 56px !important;
+        gap: 8px !important;
+        align-items: center !important;
+        margin-bottom: 10px !important;
+    }
+    [class*="st-key-mlx_wl_row_"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        width: 100% !important;
+        min-width: 0 !important;
+        flex: unset !important;
+    }
+    [class*="st-key-mlx_wl_row_"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
+        grid-column: 1 / -1 !important;
+    }
+
+    /* Portfolio & 15-Metric HTML Tables: Sticky Ticker Column + Smooth Touch Horizontal Scroll */
+    .mlx-scroll-table-wrap {
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        max-width: 100% !important;
+        border-radius: 8px !important;
+    }
+    .mlx-scroll-table-wrap th.mlx-sticky-col,
+    .mlx-scroll-table-wrap td.mlx-sticky-col {
+        position: sticky !important;
+        left: 0 !important;
+        z-index: 4 !important;
+        background-color: #161b2d !important;
+        box-shadow: 3px 0 8px rgba(0, 0, 0, 0.45) !important;
+        white-space: nowrap !important;
+    }
+    .mlx-scroll-table-wrap thead th.mlx-sticky-col {
+        background-color: #131722 !important;
+        z-index: 5 !important;
+    }
+    .mlx-scroll-table-wrap .mlx-hide-mobile-col {
+        display: none !important;
+    }
+    .mlx-scroll-table-wrap table th,
+    .mlx-scroll-table-wrap table td {
+        font-size: 13px !important;
+        padding: 9px 10px !important;
+        white-space: nowrap !important;
+    }
+}
+/* Hide mobile-only scroll hint on desktop (> 640px) */
+@media (min-width: 641px) {
+    .mlx-mobile-scroll-hint {
+        display: none !important;
+    }
 }
 </style>"""
 

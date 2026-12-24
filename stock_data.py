@@ -11359,7 +11359,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                     st.rerun()
 
                 if section["tickers"]:
-                    for ticker in section["tickers"]:
+                    for t_idx, ticker in enumerate(section["tickers"]):
                         cache = price_cache.get(ticker, {"Price": None, "Change (%)": None, "Symbol": "$"})
                         price = cache["Price"]
                         change = cache["Change (%)"]
@@ -11383,71 +11383,70 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                 'Score: N/A</span>'
                             )
 
-                        if price is not None:
-                            company_name = get_company_name(ticker)
-                            change_color = "#089981" if change >= 0 else "#f23645"
-                            change_sign = "+" if change >= 0 else ""
+                        with st.container(key=slot_container_key("mlx_wl_row", idx, t_idx, ticker)):
+                            if price is not None:
+                                company_name = get_company_name(ticker)
+                                change_color = "#089981" if change >= 0 else "#f23645"
+                                change_sign = "+" if change >= 0 else ""
 
-                            align_text = "right" if st.session_state.language == "he" else "left"
-                            align_price = "left" if st.session_state.language == "he" else "right"
-                            flex_dir = "row-reverse" if st.session_state.language == "he" else "row"
+                                align_text = "right" if st.session_state.language == "he" else "left"
+                                align_price = "left" if st.session_state.language == "he" else "right"
+                                flex_dir = "row-reverse" if st.session_state.language == "he" else "row"
 
-                            col_card, col_btn, col_remove = st.columns([6, 2, 1], vertical_alignment="center")
+                                col_card, col_btn, col_remove = st.columns([6, 2, 1], vertical_alignment="center")
 
-                            card_html = (
-                                f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;'
-                                f'padding:10px 15px;display:flex;flex-direction:{flex_dir};justify-content:space-between;'
-                                f'align-items:center;flex-wrap:wrap;gap:8px;font-family:Outfit,Rubik,sans-serif;min-height:52px;">'
-                                f'<div style="display:flex;flex-direction:column;text-align:{align_text};">'
-                                f'<span style="font-size:15px;font-weight:bold;color:#ffffff;">{ticker}</span>'
-                                f'<span style="font-size:10px;color:#848e9c;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;">{company_name}</span>'
-                                f'</div>'
-                                f'<div style="display:flex;flex-direction:{flex_dir};align-items:center;gap:10px;flex-wrap:wrap;text-align:{align_price};">'
-                                f'{_score_badge_html}'
-                                f'<span style="font-size:14px;font-weight:bold;color:#ffffff;">{symbol}{price:.2f}</span>'
-                                f'<span style="background-color:{change_color}20;color:{change_color};border:1px solid {change_color}40;'
-                                f'padding:3px 8px;border-radius:5px;font-size:12px;font-weight:600;min-width:60px;text-align:center;display:inline-block;">'
-                                f'{change_sign}{change:.2f}%</span>'
-                                f'</div></div>'
-                            )
-                            col_card.markdown(card_html, unsafe_allow_html=True)
+                                card_html = (
+                                    f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;'
+                                    f'padding:10px 15px;display:flex;flex-direction:{flex_dir};justify-content:space-between;'
+                                    f'align-items:center;flex-wrap:wrap;gap:8px;font-family:Outfit,Rubik,sans-serif;min-height:52px;">'
+                                    f'<div style="display:flex;flex-direction:column;text-align:{align_text};">'
+                                    f'<span style="font-size:15px;font-weight:bold;color:#ffffff;">{ticker}</span>'
+                                    f'<span style="font-size:10px;color:#848e9c;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;">{company_name}</span>'
+                                    f'</div>'
+                                    f'<div style="display:flex;flex-direction:{flex_dir};align-items:center;gap:10px;flex-wrap:wrap;text-align:{align_price};">'
+                                    f'{_score_badge_html}'
+                                    f'<span style="font-size:14px;font-weight:bold;color:#ffffff;">{symbol}{price:.2f}</span>'
+                                    f'<span style="background-color:{change_color}20;color:{change_color};border:1px solid {change_color}40;'
+                                    f'padding:3px 8px;border-radius:5px;font-size:12px;font-weight:600;min-width:60px;text-align:center;display:inline-block;">'
+                                    f'{change_sign}{change:.2f}%</span>'
+                                    f'</div></div>'
+                                )
+                                col_card.markdown(card_html, unsafe_allow_html=True)
 
-                            col_btn.button(
-                                tr("analyze_ticker").format(ticker=ticker),
-                                key=f"btn_{ticker}_{section['title']}_{idx}",
-                                on_click=navigate_to_dashboard,
-                                args=(ticker,),
-                                use_container_width=True
-                            )
+                                col_btn.button(
+                                    tr("analyze_ticker").format(ticker=ticker),
+                                    key=f"btn_{ticker}_{section['title']}_{idx}",
+                                    on_click=navigate_to_dashboard,
+                                    args=(ticker,),
+                                    use_container_width=True
+                                )
 
-                            if col_remove.button("🗑️", key=f"remove_{ticker}_{section['title']}_{idx}", help=tr("remove_from_watchlist"), use_container_width=True):
-                                section["tickers"].remove(ticker)
-                                save_watchlists(st.session_state.watchlists)
-                                st.rerun()
-
-                            st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
-                        else:
-                            col_card, col_btn, col_remove = st.columns([6, 2, 1], vertical_alignment="center")
-                            col_card.markdown(
-                                f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;padding:10px 15px;'
-                                f'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;min-height:52px;">'
-                                f'<span style="font-size:15px;font-weight:700;color:#ffffff;">{ticker}</span>'
-                                f'<div style="display:flex;align-items:center;gap:10px;">{_score_badge_html}'
-                                f'<span style="color:#fbbf24;font-size:12px;font-weight:600;" title="Live quote unavailable from Yahoo feed">N/A — Live quote unavailable</span></div>'
-                                f'</div>',
-                                unsafe_allow_html=True,
-                            )
-                            col_btn.button(
-                                tr("analyze_ticker").format(ticker=ticker),
-                                key=f"btn_na_{ticker}_{section['title']}_{idx}",
-                                on_click=navigate_to_dashboard,
-                                args=(ticker,),
-                                use_container_width=True,
-                            )
-                            if col_remove.button("🗑️", key=f"remove_na_{ticker}_{section['title']}_{idx}", help=tr("remove_from_watchlist"), use_container_width=True):
-                                section["tickers"].remove(ticker)
-                                save_watchlists(st.session_state.watchlists)
-                                st.rerun()
+                                if col_remove.button("🗑️", key=f"remove_{ticker}_{section['title']}_{idx}", help=tr("remove_from_watchlist"), use_container_width=True):
+                                    section["tickers"].remove(ticker)
+                                    save_watchlists(st.session_state.watchlists)
+                                    st.rerun()
+                            else:
+                                col_card, col_btn, col_remove = st.columns([6, 2, 1], vertical_alignment="center")
+                                col_card.markdown(
+                                    f'<div style="background-color:#1c2030;border:1px solid #2a2e39;border-radius:8px;padding:10px 15px;'
+                                    f'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;min-height:52px;">'
+                                    f'<span style="font-size:15px;font-weight:700;color:#ffffff;">{ticker}</span>'
+                                    f'<div style="display:flex;align-items:center;gap:10px;">{_score_badge_html}'
+                                    f'<span style="color:#fbbf24;font-size:12px;font-weight:600;" title="Live quote unavailable from Yahoo feed">N/A — Live quote unavailable</span></div>'
+                                    f'</div>',
+                                    unsafe_allow_html=True,
+                                )
+                                col_btn.button(
+                                    tr("analyze_ticker").format(ticker=ticker),
+                                    key=f"btn_na_{ticker}_{section['title']}_{idx}",
+                                    on_click=navigate_to_dashboard,
+                                    args=(ticker,),
+                                    use_container_width=True,
+                                )
+                                if col_remove.button("🗑️", key=f"remove_na_{ticker}_{section['title']}_{idx}", help=tr("remove_from_watchlist"), use_container_width=True):
+                                    section["tickers"].remove(ticker)
+                                    save_watchlists(st.session_state.watchlists)
+                                    st.rerun()
                 else:
                     st.info("This section is currently empty. Add tickers to it above!")
                 st.markdown("---")
@@ -11842,13 +11841,19 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
         else:
             align_text = "right" if st.session_state.language == "he" else "left"
             lang_dir = "rtl" if st.session_state.language == "he" else "ltr"
-        
-            table_html = f"""<div style="overflow-x: auto; font-family: 'Outfit', 'Rubik', sans-serif;" dir="{lang_dir}">
+            _port_hint = (
+                "👈 החלק אופקית לצפייה בכל עמודות הרווח/הפסד (עמודת המניה נעוצה)"
+                if st.session_state.language == "he"
+                else "👉 Swipe horizontally to view all P&L columns (ticker column stays pinned)"
+            )
+            st.markdown(f'<div class="mlx-mobile-scroll-hint">{_port_hint}</div>', unsafe_allow_html=True)
+
+            table_html = f"""<div class="mlx-scroll-table-wrap" style="overflow-x: auto; font-family: 'Outfit', 'Rubik', sans-serif;" dir="{lang_dir}">
 <table style="width: 100%; border-collapse: collapse; text-align: {align_text}; color: #ffffff; background-color: #1c2030; border: 1px solid #2a2e39; border-radius: 8px;">
 <thead>
 <tr style="border-bottom: 2px solid #2a2e39; background-color: #131722;">
-<th style="padding: 12px; border-bottom: 1px solid #2a2e39;">{tr('portfolio_actions')}</th>
-<th style="padding: 12px; border-bottom: 1px solid #2a2e39;">{tr('portfolio_currency')} / {tr('ticker_input_placeholder').split()[0]}</th>
+<th class="mlx-hide-mobile-col" style="padding: 12px; border-bottom: 1px solid #2a2e39;">{tr('portfolio_actions')}</th>
+<th class="mlx-sticky-col" style="padding: 12px; border-bottom: 1px solid #2a2e39;">{tr('portfolio_currency')} / {tr('ticker_input_placeholder').split()[0]}</th>
 <th style="padding: 12px; border-bottom: 1px solid #2a2e39;">{tr('portfolio_average_buy')}</th>
 <th style="padding: 12px; border-bottom: 1px solid #2a2e39;">{tr('portfolio_initial_capital')}</th>
 <th style="padding: 12px; border-bottom: 1px solid #2a2e39;">{tr('portfolio_remaining_cost')}</th>
@@ -11896,8 +11901,8 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                     pos_daily_change_val_str = f"{s_curr_sym}{pos_daily_change_sign}{pos_daily_change_val:.2f}"
 
                 table_html += f"""<tr style="border-bottom: 1px solid #2a2e39; hover: background-color: #242936;">
-<td style="padding: 10px;">{lock_icon}</td>
-<td style="padding: 10px; font-weight: bold; color: #2962ff;">{s.get('symbol', 'N/A')} <span style="font-size: 10px; color: #848e9c;">({s.get('currency')})</span></td>
+<td class="mlx-hide-mobile-col" style="padding: 10px;">{lock_icon}</td>
+<td class="mlx-sticky-col" style="padding: 10px; font-weight: bold; color: #60a5fa;">{s.get('symbol', 'N/A')} <span style="font-size: 11px; color: #94a3b8;">({s.get('currency')})</span></td>
 <td style="padding: 10px;">{avg_price_display}</td>
 <td style="padding: 10px;">{initial_cap_str}</td>
 <td style="padding: 10px;">{remaining_cost_str}</td>
@@ -12272,80 +12277,82 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                 _top5_tkrs = tuple(str(s.get("ticker", "")).upper() for s in display_list[:5] if s.get("ticker"))
                 _live_spot_map, _live_spot_ts = fetch_live_spot_prices_batch(_top5_tkrs)
                 _live_hhmm = _live_spot_ts[11:16] if len(_live_spot_ts) >= 16 else _live_spot_ts
-                spot_cols = st.columns(n_spots)
-                for i, stock in enumerate(display_list[:5]):
-                    medal   = medals[i] if i < 3 else f"#{i+1}"
-                    score   = stock.get("composite_score")
-                    inc_sc  = stock.get("income_score", score)
-                    cf_sc   = stock.get("cashflow_score", score)
-                    bs_sc   = stock.get("balance_sheet_score", score)
-                    ticker  = str(stock.get("ticker", "")).upper()
-                    name    = _html_scr.escape(str(stock.get("name", ticker))[:22])
-                    sector  = _html_scr.escape(str(stock.get("sector", "N/A")))
+                with st.container(key=slot_container_key("mlx_spot", key_prefix)):
+                    spot_cols = st.columns(n_spots)
+                    for i, stock in enumerate(display_list[:5]):
+                        medal   = medals[i] if i < 3 else f"#{i+1}"
+                        score   = stock.get("composite_score")
+                        inc_sc  = stock.get("income_score", score)
+                        cf_sc   = stock.get("cashflow_score", score)
+                        bs_sc   = stock.get("balance_sheet_score", score)
+                        ticker  = str(stock.get("ticker", "")).upper()
+                        name    = _html_scr.escape(str(stock.get("name", ticker))[:22])
+                        sector  = _html_scr.escape(str(stock.get("sector", "N/A")))
 
-                    # Prefer live spot price (matching Ticker Tape); otherwise explicitly tag stale snapshot date
-                    _live_hit = _live_spot_map.get(ticker)
-                    if _live_hit and _live_hit[0] > 0:
-                        price = _live_hit[0]
-                        _live_chg = _live_hit[1]
-                        _chg_snip = (
-                            f' <span style="color:{"#10b981" if _live_chg >= 0 else "#ef4444"};font-weight:700;">({_live_chg:+.1f}%)</span>'
-                            if _live_chg is not None else ""
-                        )
-                        _price_fresh_tag = f'<span style="color:#34d399;font-size:9px;">🟢 Live · {_live_hhmm} UTC</span>'
-                    else:
-                        price = stock.get("current_price")
-                        _chg_snip = ""
-                        if _scr_fresh.is_stale():
-                            _price_fresh_tag = f'<span style="color:#fbbf24;font-size:9px;font-weight:700;">⏰ Stale · {_scr_fresh.short_date()}</span>'
+                        # Prefer live spot price (matching Ticker Tape); otherwise explicitly tag stale snapshot date
+                        _live_hit = _live_spot_map.get(ticker)
+                        if _live_hit and _live_hit[0] > 0:
+                            price = _live_hit[0]
+                            _live_chg = _live_hit[1]
+                            _chg_snip = (
+                                f' <span style="color:{"#10b981" if _live_chg >= 0 else "#ef4444"};font-weight:700;">({_live_chg:+.1f}%)</span>'
+                                if _live_chg is not None else ""
+                            )
+                            _price_fresh_tag = f'<span style="color:#34d399;font-size:9px;">🟢 Live · {_live_hhmm} UTC</span>'
                         else:
-                            _price_fresh_tag = f'<span style="color:#94a3b8;font-size:9px;">As of {_scr_fresh.short_date()}</span>'
+                            price = stock.get("current_price")
+                            _chg_snip = ""
+                            if _scr_fresh.is_stale():
+                                _price_fresh_tag = f'<span style="color:#fbbf24;font-size:9px;font-weight:700;">⏰ Stale · {_scr_fresh.short_date()}</span>'
+                            else:
+                                _price_fresh_tag = f'<span style="color:#94a3b8;font-size:9px;">As of {_scr_fresh.short_date()}</span>'
 
-                    mcap    = stock.get("market_cap")
-                    price_str = fmt_price(price, stock.get("currency", "USD"))
-                    mcap_str  = fmt_money(mcap, "USD") if (mcap and mcap > 0) else "N/A"
-                    if price_str != "N/A" and mcap_str != "N/A":
-                        meta_line = f"{price_str}{_chg_snip} &nbsp;|&nbsp; {mcap_str}"
-                    elif price_str != "N/A":
-                        meta_line = f"{price_str}{_chg_snip}"
-                    elif mcap_str != "N/A":
-                        meta_line = f"Mkt Cap: {mcap_str}"
-                    else:
-                        meta_line = "Price: N/A"
-                    score_val = float(score) if (score is not None and not pd.isna(score)) else 0.0
-                    score_txt = f"{score_val:.1f}" if score_val > 0.01 else "N/A"
-                    border_c = "#10b981" if score_val >= 75 else ("#2962ff" if score_val >= 55 else "#64748b")
-                    score_c  = border_c
-                    inc_txt = f"{float(inc_sc):.0f}" if (inc_sc is not None and not pd.isna(inc_sc) and float(inc_sc) > 0) else "N/A"
-                    cf_txt  = f"{float(cf_sc):.0f}"  if (cf_sc  is not None and not pd.isna(cf_sc)  and float(cf_sc)  > 0) else "N/A"
-                    bs_txt  = f"{float(bs_sc):.0f}"  if (bs_sc  is not None and not pd.isna(bs_sc)  and float(bs_sc)  > 0) else "N/A"
-                    spot_cols[i].markdown(
-                        f'<div style="background:#1c2030;border:1px solid {border_c};border-top:3px solid {border_c};'
-                        f'border-radius:10px;padding:14px 12px;text-align:center;min-height:224px;">'
-                        f'<div style="font-size:22px;margin-bottom:2px;">{medal}</div>'
-                        f'<div style="color:#fff;font-weight:800;font-size:18px;font-family:Outfit,Rubik,sans-serif;">{ticker}</div>'
-                        f'<div style="color:#848e9c;font-size:10px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name}</div>'
-                        f'<div style="color:{score_c};font-weight:800;font-size:26px;line-height:1;">{score_txt}</div>'
-                        f'<div style="color:#848e9c;font-size:9px;margin-bottom:6px;">TOTAL SCORE (FY)</div>'
-                        f'<div style="display:flex;justify-content:center;gap:4px;margin-bottom:8px;font-size:9px;">'
-                        f'<span style="background:#131722;color:#60a5fa;padding:2px 5px;border-radius:4px;" title="Income Statement Score">Inc: {inc_txt}</span>'
-                        f'<span style="background:#131722;color:#10b981;padding:2px 5px;border-radius:4px;" title="Cash Flow Score">CF: {cf_txt}</span>'
-                        f'<span style="background:#131722;color:#f59e0b;padding:2px 5px;border-radius:4px;" title="Balance Sheet Score">BS: {bs_txt}</span>'
-                        f'</div>'
-                        f'<div style="color:#d1d4dc;font-size:11px;white-space:nowrap;">{meta_line}</div>'
-                        f'<div style="margin-top:3px;">{_price_fresh_tag}</div>'
-                        f'<div style="color:#848e9c;font-size:9px;margin-top:3px;">{sector}</div>'
-                        f'</div>',
-                        unsafe_allow_html=True
-                    )
+                        mcap    = stock.get("market_cap")
+                        price_str = fmt_price(price, stock.get("currency", "USD"))
+                        mcap_str  = fmt_money(mcap, "USD") if (mcap and mcap > 0) else "N/A"
+                        if price_str != "N/A" and mcap_str != "N/A":
+                            meta_line = f"{price_str}{_chg_snip} &nbsp;|&nbsp; {mcap_str}"
+                        elif price_str != "N/A":
+                            meta_line = f"{price_str}{_chg_snip}"
+                        elif mcap_str != "N/A":
+                            meta_line = f"Mkt Cap: {mcap_str}"
+                        else:
+                            meta_line = "Price: N/A"
+                        score_val = float(score) if (score is not None and not pd.isna(score)) else 0.0
+                        score_txt = f"{score_val:.1f}" if score_val > 0.01 else "N/A"
+                        border_c = "#10b981" if score_val >= 75 else ("#2962ff" if score_val >= 55 else "#64748b")
+                        score_c  = border_c
+                        inc_txt = f"{float(inc_sc):.0f}" if (inc_sc is not None and not pd.isna(inc_sc) and float(inc_sc) > 0) else "N/A"
+                        cf_txt  = f"{float(cf_sc):.0f}"  if (cf_sc  is not None and not pd.isna(cf_sc)  and float(cf_sc)  > 0) else "N/A"
+                        bs_txt  = f"{float(bs_sc):.0f}"  if (bs_sc  is not None and not pd.isna(bs_sc)  and float(bs_sc)  > 0) else "N/A"
+                        spot_cols[i].markdown(
+                            f'<div style="background:#1c2030;border:1px solid {border_c};border-top:3px solid {border_c};'
+                            f'border-radius:10px;padding:14px 12px;text-align:center;min-height:224px;">'
+                            f'<div style="font-size:22px;margin-bottom:2px;">{medal}</div>'
+                            f'<div style="color:#fff;font-weight:800;font-size:18px;font-family:Outfit,Rubik,sans-serif;">{ticker}</div>'
+                            f'<div style="color:#848e9c;font-size:10px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name}</div>'
+                            f'<div style="color:{score_c};font-weight:800;font-size:26px;line-height:1;">{score_txt}</div>'
+                            f'<div style="color:#848e9c;font-size:9px;margin-bottom:6px;">TOTAL SCORE (FY)</div>'
+                            f'<div style="display:flex;justify-content:center;gap:4px;margin-bottom:8px;font-size:9px;">'
+                            f'<span style="background:#131722;color:#60a5fa;padding:2px 5px;border-radius:4px;" title="Income Statement Score">Inc: {inc_txt}</span>'
+                            f'<span style="background:#131722;color:#10b981;padding:2px 5px;border-radius:4px;" title="Cash Flow Score">CF: {cf_txt}</span>'
+                            f'<span style="background:#131722;color:#f59e0b;padding:2px 5px;border-radius:4px;" title="Balance Sheet Score">BS: {bs_txt}</span>'
+                            f'</div>'
+                            f'<div style="color:#d1d4dc;font-size:11px;white-space:nowrap;">{meta_line}</div>'
+                            f'<div style="margin-top:3px;">{_price_fresh_tag}</div>'
+                            f'<div style="color:#848e9c;font-size:9px;margin-top:3px;">{sector}</div>'
+                            f'</div>',
+                            unsafe_allow_html=True
+                        )
 
             st.markdown("<br>", unsafe_allow_html=True)
 
-            # ── LEADERBOARD TABLE ─────────────────────────────────────────────────
-            hdr = st.columns(_col_widths)
-            for h, label in zip(hdr, _hdr_labels):
-                h.markdown(f'<span style="color:#848e9c;font-size:10px;font-weight:700;text-transform:uppercase;">{label}</span>', unsafe_allow_html=True)
-            st.markdown('<hr style="border-color:#2a2e39;margin:4px 0 6px 0;">', unsafe_allow_html=True)
+            # ── LEADERBOARD TABLE (Desktop 14-col | Mobile <=640px labeled 2-col cards via mobile_styles.py) ──
+            with st.container(key=slot_container_key("mlx_lb_hdr", key_prefix)):
+                hdr = st.columns(_col_widths)
+                for h, label in zip(hdr, _hdr_labels):
+                    h.markdown(f'<span style="color:#848e9c;font-size:10px;font-weight:700;text-transform:uppercase;">{label}</span>', unsafe_allow_html=True)
+                st.markdown('<hr style="border-color:#2a2e39;margin:4px 0 6px 0;">', unsafe_allow_html=True)
 
             for rank_idx, stock in enumerate(display_list[:max_rows], start=1):
                 ticker  = str(stock.get("ticker", "")).upper()
@@ -12353,26 +12360,26 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                 score   = stock.get("composite_score", 0)
                 medal   = medals[rank_idx - 1] if rank_idx <= 3 else f"<strong>#{rank_idx}</strong>"
                 row_bg  = "#1c2030" if rank_idx % 2 == 0 else "#161b2d"
-                cols    = st.columns(_col_widths)
-                cols[0].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:13px;white-space:nowrap;">{medal}</div>', unsafe_allow_html=True)
-                cols[1].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;font-weight:700;color:#fff;font-size:13px;white-space:nowrap;">{ticker}</div>', unsafe_allow_html=True)
-                cols[2].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;color:#848e9c;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name}</div>', unsafe_allow_html=True)
-                cols[3].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;">{_score_badge(score)}</div>', unsafe_allow_html=True)
-                cols[4].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("revenue_growth"), good_above=5, metric="revenue_growth_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
-                cols[5].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("earnings_growth"), good_above=5, metric="earnings_growth_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
-                cols[6].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("gross_margin"), good_above=35, show_plus=False)}</div>', unsafe_allow_html=True)
-                cols[7].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("net_margin"), good_above=10, show_plus=False)}</div>', unsafe_allow_html=True)
-                cols[8].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("cost_to_revenue_pct"), good_above=60, invert=True, show_plus=False)}</div>', unsafe_allow_html=True)
-                cols[9].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("share_change_pct"), good_above=0.5, invert=True, metric="shares_change_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
-                cols[10].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("fcf_margin"), good_above=10, show_plus=False)}</div>', unsafe_allow_html=True)
-                cols[11].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("cash_to_debt"), suffix="x", good_above=0.8, show_plus=False)}</div>', unsafe_allow_html=True)
-                cols[12].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("debt_ratio"), good_above=35, invert=True, show_plus=False)}</div>', unsafe_allow_html=True)
-                with cols[13]:
-                    if st.button(tr("screener_open_dashboard"), key=f"open_{key_prefix}_{ticker}_{rank_idx}", use_container_width=True):
-                        st.session_state.selected_ticker = ticker
-                        st.session_state.page_selector   = "Dashboard"
-                        st.rerun()
-                st.markdown('<div style="border-bottom:1px solid #2a2e3930;"></div>', unsafe_allow_html=True)
+                with st.container(key=slot_container_key("mlx_lb_row", key_prefix, rank_idx, ticker)):
+                    cols = st.columns(_col_widths)
+                    cols[0].markdown(f'<div class="mlx-lb-cell" data-lbl="Rank" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:13px;white-space:nowrap;">{medal}</div>', unsafe_allow_html=True)
+                    cols[1].markdown(f'<div class="mlx-lb-cell" data-lbl="Ticker" style="background:{row_bg};padding:8px 4px;border-radius:4px;font-weight:700;color:#fff;font-size:13px;white-space:nowrap;">{ticker}</div>', unsafe_allow_html=True)
+                    cols[2].markdown(f'<div class="mlx-lb-cell" style="background:{row_bg};padding:8px 4px;border-radius:4px;color:#b8c4d4;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name}</div>', unsafe_allow_html=True)
+                    cols[3].markdown(f'<div class="mlx-lb-cell" data-lbl="Score" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;">{_score_badge(score)}</div>', unsafe_allow_html=True)
+                    cols[4].markdown(f'<div class="mlx-lb-cell" data-lbl="Rev YoY" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("revenue_growth"), good_above=5, metric="revenue_growth_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
+                    cols[5].markdown(f'<div class="mlx-lb-cell" data-lbl="NI YoY" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("earnings_growth"), good_above=5, metric="earnings_growth_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
+                    cols[6].markdown(f'<div class="mlx-lb-cell" data-lbl="Gross M." style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("gross_margin"), good_above=35, show_plus=False)}</div>', unsafe_allow_html=True)
+                    cols[7].markdown(f'<div class="mlx-lb-cell" data-lbl="Net M." style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("net_margin"), good_above=10, show_plus=False)}</div>', unsafe_allow_html=True)
+                    cols[8].markdown(f'<div class="mlx-lb-cell mlx-lb-secondary" data-lbl="Cost/Rev" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("cost_to_revenue_pct"), good_above=60, invert=True, show_plus=False)}</div>', unsafe_allow_html=True)
+                    cols[9].markdown(f'<div class="mlx-lb-cell mlx-lb-secondary" data-lbl="Shares" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("share_change_pct"), good_above=0.5, invert=True, metric="shares_change_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
+                    cols[10].markdown(f'<div class="mlx-lb-cell" data-lbl="FCF M." style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("fcf_margin"), good_above=10, show_plus=False)}</div>', unsafe_allow_html=True)
+                    cols[11].markdown(f'<div class="mlx-lb-cell mlx-lb-secondary" data-lbl="Cash/Debt" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("cash_to_debt"), suffix="x", good_above=0.8, show_plus=False)}</div>', unsafe_allow_html=True)
+                    cols[12].markdown(f'<div class="mlx-lb-cell" data-lbl="Debt/Ast" style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("debt_ratio"), good_above=35, invert=True, show_plus=False)}</div>', unsafe_allow_html=True)
+                    with cols[13]:
+                        if st.button(tr("screener_open_dashboard"), key=f"open_{key_prefix}_{ticker}_{rank_idx}", use_container_width=True):
+                            st.session_state.selected_ticker = ticker
+                            st.session_state.page_selector   = "Dashboard"
+                            st.rerun()
 
             # Transparent cap & period methodology footnote (Stage 3 P0-5)
             st.caption(
@@ -12389,9 +12396,11 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                 cf_bs_hdr = "💰 מדדי תזרים מזומנים ומאזן (Cash Flow & Balance Sheet Metrics — 7 מדדים)" if _is_he_tbl else "💰 Cash Flow & Balance Sheet Metrics (All 7 Metrics)"
 
                 st.markdown(f"#### {inc_hdr}")
-                inc_html = """<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;color:#d1d4dc;background:#161b2d;border:1px solid #2a2e39;border-radius:8px;">
+                _scr_sw_hint = "👈 החלק אופקית לצפייה בכל המדדים (עמודת הטיקר נעוצה)" if _is_he_tbl else "👉 Swipe horizontally to view all metrics (ticker stays pinned)"
+                st.markdown(f'<div class="mlx-mobile-scroll-hint">{_scr_sw_hint}</div>', unsafe_allow_html=True)
+                inc_html = """<div class="mlx-scroll-table-wrap" style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;color:#d1d4dc;background:#161b2d;border:1px solid #2a2e39;border-radius:8px;">
             <thead><tr style="background:#131722;color:#848e9c;text-transform:uppercase;font-size:10px;border-bottom:2px solid #2a2e39;">
-                <th style="padding:8px;text-align:left;"># / Ticker</th>
+                <th class="mlx-sticky-col" style="padding:8px;text-align:left;"># / Ticker</th>
                 <th style="padding:8px;text-align:center;">Income Score</th>
                 <th style="padding:8px;text-align:right;">1. Total Revenue (FY, YoY)</th>
                 <th style="padding:8px;text-align:right;">2. Gross Profit (FY, YoY)</th>
@@ -12418,7 +12427,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                     sh_s  = f"{_fmt_sh(st_row.get('shares_outstanding'))} ({_cell(st_row.get('share_change_pct'), good_above=0.5, invert=True, metric='shares_change_pct', ctx=t_sym)})"
                     r_bg  = "#1c2030" if idx_s % 2 == 0 else "#161b2d"
                     inc_html += f"""<tr style="background:{r_bg};border-bottom:1px solid #2a2e3960;">
-                    <td style="padding:7px 8px;font-weight:700;color:#fff;">#{idx_s} {t_sym}</td>
+                    <td class="mlx-sticky-col" style="padding:7px 8px;font-weight:700;color:#fff;">#{idx_s} {t_sym}</td>
                     <td style="padding:7px 8px;text-align:center;">{_score_badge(inc_s, small=True)}</td>
                     <td style="padding:7px 8px;text-align:right;">{rev_s}</td>
                     <td style="padding:7px 8px;text-align:right;">{gp_s}</td>
