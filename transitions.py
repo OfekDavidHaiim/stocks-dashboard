@@ -41,10 +41,10 @@ def inject_transition_css() -> None:
             ".mlx-company-header-row{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;}"
             ".mlx-price-box{text-align:right;background:#131722;border:1px solid #2a2e39;border-radius:10px;"
             "padding:10px 16px;min-width:165px;min-height:84px;box-sizing:border-box;}"
-            "/* Running-state safety veil: dim stale containers & block accidental clicks during transitions */"
-            "[data-testid='stAppViewContainer'] [data-stale='true'],"
-            ".element-container[data-stale='true']{"
-            "opacity:0.18 !important;pointer-events:none !important;transition:opacity 0.12s ease !important;}"
+            "/* Running-state safety veil: visually hide stale prior-view containers & block clicks during active reruns */"
+            "[data-testid='stMain'] [data-stale='true'],"
+            "[data-testid='stMainBlockContainer'] [data-stale='true']{"
+            "opacity:0 !important;pointer-events:none !important;transition:opacity 0.08s ease !important;}"
             "</style>"
         ),
         unsafe_allow_html=True,

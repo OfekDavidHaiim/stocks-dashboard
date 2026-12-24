@@ -33,6 +33,13 @@ from portfolio_xray import render_portfolio_xray
 from screener_v2 import render_screener_v2_hub
 from market_pulse import render_market_pulse_page
 from formatting import fmt_money, fmt_price, fmt_pct, fmt_pct_already, fmt_ratio, fmt_num
+from money import (
+    Money,
+    StatementCurrencyContext,
+    convert_statement_df,
+    format_currency_banner,
+    normalize_debt_to_equity_ratio,
+)
 from transitions import (
     view_key,
     inject_transition_css,
@@ -2881,58 +2888,22 @@ def _lookup_fx_series_rate(fx_series: pd.Series, fx_spot: float, dt: pd.Timestam
 
 def _convert_statement_df_to_usd(df: pd.DataFrame, from_curr: str, is_quarterly: bool = False) -> pd.DataFrame:
     """
-    Convert monetary and per-share columns in a statement DataFrame from `from_curr` into USD
-    using period-end historical FX rates (`get_fx_data`), while keeping share counts and ratios unchanged.
+    Single idempotent statement currency conversion routed through money.py (Stage 3 P0-2).
+    Attaches StatementCurrencyContext to out.attrs['currency_context'] so double-conversion is impossible.
     """
     fc = _norm_currency_code(from_curr or "USD")
-    if df is None or df.empty or not fc or fc == "USD":
+    if df is None or df.empty:
         return df
     try:
-        fx_spot, fx_series = get_fx_data(fc, "USD")
-        if not fx_spot or not np.isfinite(fx_spot) or fx_spot <= 0:
-            return df
-
-        def _is_non_monetary_col(col_name: str) -> bool:
-            cl = str(col_name).strip().lower()
-            if cl in (
-                "diluted average shares", "basic average shares",
-                "ordinary shares number", "share issued", "treasury shares number",
-                "tax rate for calcs", "number of employees",
-            ):
-                return True
-            if any(k in cl for k in ("tax rate", "margin", "ratio", "employees", "split")):
-                return True
-            if "shares" in cl and "per" not in cl and "based" not in cl:
-                return True
-            return False
-
-        rates = []
-        for idx in df.index:
-            dt = None
-            try:
-                if is_quarterly:
-                    dt = pd.Period(str(idx), freq="Q").end_time.normalize()
-                else:
-                    s_idx = str(idx).strip()
-                    if s_idx.isdigit() and len(s_idx) == 4:
-                        dt = pd.Timestamp(f"{s_idx}-12-31")
-                    else:
-                        dt = pd.to_datetime(idx, errors="coerce")
-            except Exception:
-                dt = None
-            if dt is not None and pd.notna(dt):
-                rates.append(_lookup_fx_series_rate(fx_series, fx_spot, dt))
-            else:
-                rates.append(float(fx_spot))
-
-        rate_s = pd.Series(rates, index=df.index, dtype=float)
-        out = df.copy()
-        for col in out.columns:
-            if _is_non_monetary_col(col):
-                continue
-            num_s = pd.to_numeric(out[col], errors="coerce")
-            if num_s.notna().any():
-                out[col] = num_s * rate_s
+        fx_spot, fx_series = (1.0, None) if fc == "USD" else get_fx_data(fc, "USD")
+        out, _ctx = convert_statement_df(
+            df,
+            reporting_currency=fc,
+            to_currency="USD",
+            fx_spot=fx_spot,
+            fx_series=fx_series,
+            is_quarterly=is_quarterly,
+        )
         return out
     except Exception:
         return df
@@ -6383,13 +6354,16 @@ def check_ratio(val, ratio_type):
         status = "good" if val >= 1.5 else ("critical" if val < 1.0 else "warning")
         return f"{val:.2f}x", status, tr("current_ratio_desc")
     elif ratio_type == "debt_to_equity":
-        ratio = val / 100.0 if val > 5.0 else val
+        ratio = normalize_debt_to_equity_ratio(val)
+        if ratio is None:
+            return tr("na"), "neutral", tr("data_not_available_short")
         status = "good" if ratio <= 1.0 else ("critical" if ratio > 2.0 else "warning")
         desc = tr("debt_to_equity_desc")
+        pct_eq = ratio * 100.0
         if st.session_state.language == "he":
-            desc += f" (ערך גולמי: {val:.1f}%)"
+            desc += f" (סקאלת יחס: {ratio:.2f}x = {pct_eq:.1f}% מההון העצמי)"
         else:
-            desc += f" (Raw value: {val:.1f}%)"
+            desc += f" (Ratio scale: {ratio:.2f}x = {pct_eq:.1f}% of equity)"
         return f"{ratio:.2f}x", status, desc
     elif ratio_type == "roe":
         pct = val * 100.0
@@ -8321,15 +8295,11 @@ with _app_page_slot.container():
                             df_bs = (_src_bs_q.tail(max_slice) if _src_bs_q is not None and not _src_bs_q.empty else _src_bs_q) if is_quarterly else (_src_bs_a.tail(max_slice) if _src_bs_a is not None and not _src_bs_a.empty else _src_bs_a)
                             df_cf = (_src_cf_q.tail(max_slice) if _src_cf_q is not None and not _src_cf_q.empty else _src_cf_q) if is_quarterly else (_src_cf_a.tail(max_slice) if _src_cf_a is not None and not _src_cf_a.empty else _src_cf_a)
                             _tab2_fin_curr = _norm_currency_code(info.get("_financial_currency") or info.get("financialCurrency") or "USD")
-                            _tab2_converted_to_usd = False
-                            if _tab2_fin_curr != "USD":
-                                _fx_check_t2, _ = get_fx_data(_tab2_fin_curr, "USD")
-                                if _fx_check_t2 and np.isfinite(_fx_check_t2) and _fx_check_t2 > 0:
-                                    df_fin = _convert_statement_df_to_usd(df_fin, _tab2_fin_curr, is_quarterly=is_quarterly)
-                                    df_bs = _convert_statement_df_to_usd(df_bs, _tab2_fin_curr, is_quarterly=is_quarterly)
-                                    df_cf = _convert_statement_df_to_usd(df_cf, _tab2_fin_curr, is_quarterly=is_quarterly)
-                                    _tab2_converted_to_usd = True
-                            _tab2_display_curr = "USD" if _tab2_converted_to_usd else _tab2_fin_curr
+                            df_fin = _convert_statement_df_to_usd(df_fin, _tab2_fin_curr, is_quarterly=is_quarterly)
+                            df_bs = _convert_statement_df_to_usd(df_bs, _tab2_fin_curr, is_quarterly=is_quarterly)
+                            df_cf = _convert_statement_df_to_usd(df_cf, _tab2_fin_curr, is_quarterly=is_quarterly)
+                            _t2_ctx = df_fin.attrs.get("currency_context") if (df_fin is not None and isinstance(df_fin.attrs.get("currency_context"), StatementCurrencyContext)) else None
+                            _tab2_display_curr = _t2_ctx.display_currency if _t2_ctx else ("USD" if _tab2_fin_curr == "USD" else _tab2_fin_curr)
                             _tab2_display_sym = currency_symbol_for(_tab2_display_curr)
                             st.session_state["tab2_display_currency"] = _tab2_display_curr
 
@@ -8383,26 +8353,13 @@ with _app_page_slot.container():
                             x_label = tr("quarter") if is_quarterly else tr("year")
                             time_prefix = tr("timeframe_quarterly").split()[0] if is_quarterly else tr("timeframe_annual").split()[0]
 
-                            # ── Data coverage info banner ─────────────────────────────────
-                            # Explicit currency banner matching the exact unit of the plotted data (USD if converted, else filing currency)
-                            _fin_sym_t2 = currency_symbol_for(_tab2_fin_curr)
-                            if _tab2_fin_curr != "USD":
-                                if _tab2_converted_to_usd:
-                                    _curr_note_t2 = (
-                                        f"💱 <strong>המרת מטבע פעילה ({_tab2_fin_curr} {_fin_sym_t2} → USD $):</strong> הדוחות הרשמיים של החברה מדווחים ב-{_tab2_fin_curr} ({_fin_sym_t2}) — כל הנתונים, הגרפים ותרשים ה-Sankey להלן הומרו ל-<strong>USD ($)</strong> לפי שער המרה היסטורי/חי (<code>1 {_tab2_fin_curr} = {fx_fin_to_trade:.4f} USD</code>) להתאמה למחיר המניה."
-                                        if st.session_state.language == "he"
-                                        else f"💱 <strong>Currency Conversion Active ({_tab2_fin_curr} {_fin_sym_t2} → USD $):</strong> Official filings are reported in {_tab2_fin_curr} ({_fin_sym_t2}) — all statement charts &amp; Sankey figures below have been converted to <strong>USD ($)</strong> using historical/live FX (<code>1 {_tab2_fin_curr} = {fx_fin_to_trade:.4f} USD</code>) to match trading currency."
-                                    )
-                                else:
-                                    _curr_note_t2 = (
-                                        f"💱 <strong>מטבע דיווח הדוחות: {_tab2_fin_curr} ({_fin_sym_t2})</strong> — כל נתוני הדוחות והגרפים בטאב זה מוצגים במטבע הדיווח הרשמי של החברה ({_tab2_fin_curr}), בעוד מחיר המניה נסחר ב-{trade_curr} ({cs()})."
-                                        if st.session_state.language == "he"
-                                        else f"💱 <strong>Statement Reporting Currency: {_tab2_fin_curr} ({_fin_sym_t2})</strong> — All statement charts &amp; figures below are shown in the company's official filing currency ({_tab2_fin_curr}), while shares trade in {trade_curr} ({cs()})."
-                                    )
+                            # ── Data coverage & ONE derived currency banner (Stage 3 P0-2) ──
+                            _single_curr_banner = format_currency_banner(_t2_ctx, lang=st.session_state.language) if _t2_ctx else ""
+                            if _single_curr_banner:
                                 st.markdown(
                                     f'<div style="background:#162233;border:1px solid #2962ff66;border-left:4px solid #2962ff;'
-                                    f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#e2e8f0;">'
-                                    f'{_curr_note_t2}</div>',
+                                    f'border-radius:6px;padding:8px 14px;margin-bottom:10px;font-size:12px;color:#e2e8f0;">'
+                                    f'{_single_curr_banner}</div>',
                                     unsafe_allow_html=True,
                                 )
                             if df_fin is not None and not df_fin.empty:
@@ -8420,24 +8377,11 @@ with _app_page_slot.container():
                                         if st.session_state.language == "en"
                                         else f"מציג {n_periods} שנים ({_yr_min} – {_yr_max} | נבחרו {selected_years_tab2} שנים אחורה)"
                                     )
-                                if _tab2_fin_curr != "USD":
-                                    _rep_curr_note = (
-                                        f" &nbsp;|&nbsp; Reported in <strong style='color:#f0b90b;'>{_tab2_fin_curr}</strong> → Converted to <strong style='color:#60a5fa;'>USD ($)</strong>"
-                                        if st.session_state.language == "en"
-                                        else f" &nbsp;|&nbsp; מטבע דוחות מקור: <strong style='color:#f0b90b;'>{_tab2_fin_curr}</strong> ← מומר ל-<strong style='color:#60a5fa;'>USD ($)</strong>"
-                                    )
-                                else:
-                                    _rep_curr_note = (
-                                        f" &nbsp;|&nbsp; Reporting Currency: <strong style='color:#60a5fa;'>USD ($)</strong>"
-                                        if st.session_state.language == "en"
-                                        else f" &nbsp;|&nbsp; מטבע דוחות: <strong style='color:#60a5fa;'>USD ($)</strong>"
-                                    )
                                 st.markdown(
                                     f'<div style="background:#1a2035;border:1px solid #2a2e39;border-left:3px solid #2962ff;'
                                     f'border-radius:6px;padding:8px 14px;margin-bottom:12px;font-size:12px;color:#848e9c;">'
                                     f'📅 <strong style="color:#d1d4dc;">{coverage_note}</strong> &#x2014; '
                                     f'{"Source: SEC EDGAR (10-K / 10-Q), Yahoo Finance & International Filings" if st.session_state.language == "en" else "מקור: SEC EDGAR (10-K / 10-Q), Yahoo Finance והשלמת דוחות בינלאומיים"}'
-                                    f'{_rep_curr_note}'
                                     f'</div>',
                                     unsafe_allow_html=True
                                 )
@@ -8558,6 +8502,12 @@ with _app_page_slot.container():
                                     )
                                     if fig_sankey:
                                         st.plotly_chart(fig_sankey, use_container_width=True)
+                                    else:
+                                        _sk_warn = st.session_state.pop("_sankey_sanity_warning", None)
+                                        if _sk_warn:
+                                            st.warning(f"⚠️ {_sk_warn}")
+                                        else:
+                                            st.info("ℹ️ Sankey breakdown is unavailable for this period (missing Revenue / Profit components)." if not _is_he_t2 else "ℹ️ תרשים ה-Sankey אינו זמין לתקופה זו (חסרים רכיבי הכנסות/רווח).")
 
                                 st.markdown("---")
                                 # --- Margin Charts (Gross + Net/Op side by side) ---
@@ -10393,10 +10343,8 @@ with _app_page_slot.container():
             
                 add_comparison_row("Current Ratio (MRQ)", info1.get('currentRatio'), info2.get('currentRatio'), "x")
             
-                de1 = info1.get('debtToEquity')
-                de1 = (de1 / 100.0) if de1 and de1 > 5.0 else de1
-                de2 = info2.get('debtToEquity')
-                de2 = (de2 / 100.0) if de2 and de2 > 5.0 else de2
+                de1 = normalize_debt_to_equity_ratio(info1.get('debtToEquity'))
+                de2 = normalize_debt_to_equity_ratio(info2.get('debtToEquity'))
                 add_comparison_row("Debt to Equity Ratio (MRQ)", de1, de2, "x")
             
                 add_comparison_row("Gross Margin (TTM)", info1.get('grossMargins'), info2.get('grossMargins'), "pct")

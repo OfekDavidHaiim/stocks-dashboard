@@ -5,6 +5,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 import yfinance as yf
+from money import StatementCurrencyContext, validate_income_identity
 
 
 def _fmt_money(val: float, sym: str = "$") -> str:
@@ -51,6 +52,11 @@ def create_sankey_income_statement(
     if df_fin is None or df_fin.empty or selected_period not in df_fin.index:
         return None
 
+    # Derive currency symbol from attached StatementCurrencyContext when available (single source of truth)
+    _ctx = df_fin.attrs.get("currency_context")
+    if isinstance(_ctx, StatementCurrencyContext):
+        currency_sym = _ctx.display_symbol
+
     row = df_fin.loc[selected_period]
     if isinstance(row, pd.DataFrame):
         row = row.iloc[-1]
@@ -79,6 +85,22 @@ def create_sankey_income_statement(
         op_inc = ni
 
     is_he = (lang == "he")
+
+    # Accounting sanity check (P0-2): Revenue - COGS must equal Gross Profit within 1%
+    try:
+        st.session_state.pop("_sankey_sanity_warning", None)
+    except Exception:
+        pass
+    if cor is not None and gp is not None:
+        id_chk = validate_income_identity(rev, cor, gp, tol=0.01)
+        if not id_chk.ok:
+            try:
+                st.session_state["_sankey_sanity_warning"] = id_chk.warning_he if is_he else id_chk.warning_en
+            except Exception:
+                pass
+            return None
+        if id_chk.reconciled_gp is not None:
+            gp = id_chk.reconciled_gp
 
     def _lbl(en_name, he_name, val):
         name = he_name if is_he else en_name
