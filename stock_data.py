@@ -8404,8 +8404,7 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                         _dash_sec_key,
                         _dash_tab_map[_active_dash_tab],
                         include_header=False,
-                        scroll=True,
-                        scroll_slot=_scroll_slot,
+                        scroll=False,
                     )
                     if _sec_transitioned:
                         try:

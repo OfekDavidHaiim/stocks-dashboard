@@ -74,6 +74,7 @@ def inject_transition_css() -> None:
             "/* Frame-0 stale protection: hide stale content AND paint an animated skeleton shimmer instead of a blank void */"
             "[data-testid='stMain'] [data-stale='true']:not([class*='st-key-mlx_']){"
             "visibility:hidden !important;pointer-events:none !important;}"
+            "[class*='st-key-mlx_sec_']{min-height:75vh;}"
             "[class*='st-key-mlx_'][data-stale='true']:not(:has(.mlx-skel-banner)),"
             "[class*='st-key-mlx_']:has(> [data-testid='stVerticalBlock'] > [data-stale='true']):not(:has(.mlx-skel-banner)),"
             "[class*='st-key-mlx_']:has(> [data-testid='stVerticalBlock']:empty){"
@@ -124,7 +125,7 @@ def skeleton_body_html(label: str = "") -> str:
             '</div>'
         )
     return (
-        '<div style="padding:6px 0 18px 0;">'
+        '<div style="padding:6px 0 18px 0;min-height:75vh;">'
         f'{label_strip}'
         '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px;">'
         '<div class="mlx-skel-box" style="height:82px;"></div>'
