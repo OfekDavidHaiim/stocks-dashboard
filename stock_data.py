@@ -8171,21 +8171,21 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
 
                     # ── Assemble full card as a single string, NO leading whitespace ─
                     _moat_html = (
-                        f'<div style="background:#1c2030;border:1px solid #2a2e39;border-left:4px solid {moat_color};'
+                        f'<div class="mlx-moat-card" style="background:#1c2030;border:1px solid #2a2e39;border-left:4px solid {moat_color};'
                         f'padding:18px 20px 14px 20px;border-radius:10px;margin-bottom:18px;">'
                         f'<div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px;">'
                         f'<div>'
                         f'<span style="font-size:11px;color:#848e9c;text-transform:uppercase;font-weight:600;'
                         f'font-family:Outfit,Rubik,sans-serif;">🏰 {moat_title}</span>'
                         f'<div style="display:flex;align-items:center;gap:12px;margin-top:6px;">'
-                        f'<span style="font-size:42px;font-weight:900;color:{moat_color};'
+                        f'<span class="mlx-moat-score-num" style="font-size:42px;font-weight:900;color:{moat_color};'
                         f'font-family:Outfit,Rubik,sans-serif;line-height:1;">{moat_score}</span>'
                         f'<div>'
                         f'<div style="font-size:14px;font-weight:700;color:{moat_color};'
                         f'font-family:Outfit,Rubik,sans-serif;">{moat_icon} {moat_lbl}</div>'
                         f'<div style="margin-top:5px;">{dots_html}</div>'
                         f'</div></div></div>'
-                        f'<div style="font-size:11px;color:#848e9c;max-width:260px;'
+                        f'<div class="mlx-moat-desc" style="font-size:11px;color:#848e9c;max-width:260px;'
                         f'font-family:Outfit,Rubik,sans-serif;line-height:1.6;">'
                         f'<strong style="color:#d1d4dc;">{moat_what}</strong><br>{moat_desc}</div>'
                         f'</div>'
@@ -8220,16 +8220,16 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                     _mos_col = "#089981" if _mos_hdr >= 10 else ("#f0b90b" if _mos_hdr >= -5 else "#f23645")
                                     _mos_zone = ("מתחת לשווי הוגן" if is_rtl else "Undervalued") if _mos_hdr >= 0 else ("מעל שווי הוגן" if is_rtl else "Overvalued")
                                     _mos_kpi_html = (
-                                        f'<div style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_mos_col};border-radius:8px;padding:8px 14px;text-align:center;min-width:126px;">'
-                                        f'<div style="font-size:10px;color:#848e9c;font-weight:700;">MARGIN OF SAFETY</div>'
-                                        f'<div style="font-size:19px;font-weight:800;color:{_mos_col};">{_mos_hdr:+.2f}%</div>'
-                                        f'<div style="font-size:9px;color:#848e9c;">{_mos_zone}</div></div>'
+                                        f'<div class="mlx-score-tile" style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_mos_col};border-radius:8px;padding:8px 14px;text-align:center;min-width:126px;">'
+                                        f'<div class="mlx-score-tile-lbl" style="font-size:10px;color:#848e9c;font-weight:700;">MARGIN OF SAFETY</div>'
+                                        f'<div class="mlx-score-tile-val" style="font-size:19px;font-weight:800;color:{_mos_col};">{_mos_hdr:+.2f}%</div>'
+                                        f'<div class="mlx-score-tile-sub" style="font-size:9px;color:#848e9c;">{_mos_zone}</div></div>'
                                     )
                         except Exception:
                             pass
 
                         _forensic_hdr_html = (
-                            f'<div style="background:#1c2030;border:1px solid #2a2e39;border-left:4px solid {_fm_col};'
+                            f'<div class="mlx-conviction-card" style="background:#1c2030;border:1px solid #2a2e39;border-left:4px solid {_fm_col};'
                             f'padding:16px 20px;border-radius:10px;margin-bottom:14px;">'
                             f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">'
                             f'<div>'
@@ -8239,19 +8239,19 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                             f'<span style="font-size:15px;color:#848e9c;font-weight:700;">/100</span>'
                             f'<span style="background:{_fm_col};color:#fff;font-weight:800;font-size:13px;padding:3px 10px;border-radius:6px;">{_fm_gr} · {_fm_verd}</span>'
                             f'</div></div>'
-                            f'<div style="display:flex;gap:14px;flex-wrap:wrap;">'
-                            f'<div style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_fp["color"]};border-radius:8px;padding:8px 14px;text-align:center;min-width:118px;">'
-                            f'<div style="font-size:10px;color:#848e9c;font-weight:700;">PIOTROSKI F-SCORE</div>'
-                            f'<div style="font-size:19px;font-weight:800;color:{_fp["color"]};">{_fp["score"]}/{_fp["applicable"] or 9}</div>'
-                            f'<div style="font-size:9px;color:#848e9c;">{_fp["zone_he"] if is_rtl else _fp["zone_en"]}</div></div>'
-                            f'<div style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_fz["color"]};border-radius:8px;padding:8px 14px;text-align:center;min-width:118px;">'
-                            f'<div style="font-size:10px;color:#848e9c;font-weight:700;">ALTMAN Z-SCORE</div>'
-                            f'<div style="font-size:19px;font-weight:800;color:{_fz["color"]};">{_z_txt}</div>'
-                            f'<div style="font-size:9px;color:#848e9c;">{_fz["zone_he"] if is_rtl else _fz["zone_en"]}</div></div>'
-                            f'<div style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_fr["color"]};border-radius:8px;padding:8px 14px;text-align:center;min-width:135px;">'
-                            f'<div style="font-size:10px;color:#848e9c;font-weight:700;">ROIC vs WACC ({_fr["wacc"]:.1f}%)</div>'
-                            f'<div style="font-size:19px;font-weight:800;color:{_fr["color"]};">{_roic_txt} <span style="font-size:12px;">({_sp_txt})</span></div>'
-                            f'<div style="font-size:9px;color:#848e9c;">{_fr["zone_he"] if is_rtl else _fr["zone_en"]}</div></div>'
+                            f'<div class="mlx-score-grid" style="display:flex;gap:14px;flex-wrap:wrap;">'
+                            f'<div class="mlx-score-tile" style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_fp["color"]};border-radius:8px;padding:8px 14px;text-align:center;min-width:118px;">'
+                            f'<div class="mlx-score-tile-lbl" style="font-size:10px;color:#848e9c;font-weight:700;">PIOTROSKI F-SCORE</div>'
+                            f'<div class="mlx-score-tile-val" style="font-size:19px;font-weight:800;color:{_fp["color"]};">{_fp["score"]}/{_fp["applicable"] or 9}</div>'
+                            f'<div class="mlx-score-tile-sub" style="font-size:9px;color:#848e9c;">{_fp["zone_he"] if is_rtl else _fp["zone_en"]}</div></div>'
+                            f'<div class="mlx-score-tile" style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_fz["color"]};border-radius:8px;padding:8px 14px;text-align:center;min-width:118px;">'
+                            f'<div class="mlx-score-tile-lbl" style="font-size:10px;color:#848e9c;font-weight:700;">ALTMAN Z-SCORE</div>'
+                            f'<div class="mlx-score-tile-val" style="font-size:19px;font-weight:800;color:{_fz["color"]};">{_z_txt}</div>'
+                            f'<div class="mlx-score-tile-sub" style="font-size:9px;color:#848e9c;">{_fz["zone_he"] if is_rtl else _fz["zone_en"]}</div></div>'
+                            f'<div class="mlx-score-tile" style="background:#131722;border:1px solid #2a2e39;border-top:2px solid {_fr["color"]};border-radius:8px;padding:8px 14px;text-align:center;min-width:135px;">'
+                            f'<div class="mlx-score-tile-lbl" style="font-size:10px;color:#848e9c;font-weight:700;">ROIC vs WACC ({_fr["wacc"]:.1f}%)</div>'
+                            f'<div class="mlx-score-tile-val" style="font-size:19px;font-weight:800;color:{_fr["color"]};">{_roic_txt} <span style="font-size:12px;">({_sp_txt})</span></div>'
+                            f'<div class="mlx-score-tile-sub" style="font-size:9px;color:#848e9c;">{_fr["zone_he"] if is_rtl else _fr["zone_en"]}</div></div>'
                             f'{_mos_kpi_html}'
                             f'</div></div></div>'
                         )
@@ -8394,15 +8394,16 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                         _sync_query_params()
 
                     st.markdown('<div id="mlx-dash-tabs-anchor" style="height:1px;margin:0;padding:0;"></div>', unsafe_allow_html=True)
-                    _active_dash_tab = st.radio(
-                        "Dashboard Section",
-                        options=_valid_dash_tabs,
-                        format_func=lambda k: _dash_tab_map[k],
-                        horizontal=True,
-                        key="dashboard_active_tab",
-                        on_change=_on_dash_tab_change,
-                        label_visibility="collapsed",
-                    )
+                    with st.container(key="mlx_dash_tabs"):
+                        _active_dash_tab = st.radio(
+                            "Dashboard Section",
+                            options=_valid_dash_tabs,
+                            format_func=lambda k: _dash_tab_map[k],
+                            horizontal=True,
+                            key="dashboard_active_tab",
+                            on_change=_on_dash_tab_change,
+                            label_visibility="collapsed",
+                        )
                     st.session_state._saved_dash_tab = _active_dash_tab
                     st.markdown("<hr style='margin: 6px 0 14px 0; border-color: rgba(148,163,184,0.16);'/>", unsafe_allow_html=True)
 

@@ -222,6 +222,8 @@ def scroll_to_anchor_once(key: str, anchor_id: str, slot: Any = None, top_offset
         "}else{"
         "el.scrollIntoView({behavior:'instant',block:'start'});"
         "}"
+        "var activeChip=doc.querySelector('.st-key-mlx_dash_tabs label:has(input:checked)');"
+        "if(activeChip && activeChip.scrollIntoView){activeChip.scrollIntoView({behavior:'instant',inline:'center',block:'nearest'});}"
         "}catch(e){}"
         "}"
         "_pinAnchor();"

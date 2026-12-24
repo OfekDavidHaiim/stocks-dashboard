@@ -338,6 +338,162 @@ MOBILE_CSS = """<style>
         width: 96px !important;
         min-width: 96px !important;
     }
+
+    /* ========================================================================
+       STEP 4: MOBILE STOCK SCREEN — COMPACT HEADER, 2-COL SCORES/KPIs & 1-ROW CHIPS
+       ======================================================================== */
+    /* Compact Company Header + Horizontal Prominent Price Strip */
+    .mlx-company-header {
+        padding: 12px 14px !important;
+        margin-bottom: 10px !important;
+        min-height: auto !important;
+    }
+    .mlx-company-header-row {
+        flex-direction: column !important;
+        gap: 8px !important;
+    }
+    .mlx-company-header h2 {
+        font-size: 1.18rem !important;
+        line-height: 1.25 !important;
+    }
+    .mlx-price-box {
+        order: -1 !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        min-height: auto !important;
+        padding: 8px 12px !important;
+        display: flex !important;
+        flex-direction: row !important;
+        align-items: baseline !important;
+        justify-content: space-between !important;
+        flex-wrap: wrap !important;
+        gap: 6px !important;
+        text-align: left !important;
+    }
+    .mlx-price-box > div:first-child {
+        width: 100% !important;
+        font-size: 11.5px !important;
+        color: #b8c4d4 !important;
+    }
+    .mlx-company-header a {
+        margin-top: 2px !important;
+        padding: 8px 14px !important;
+        font-size: 13.5px !important;
+    }
+
+    /* Compact Economic Moat Card (readable >=13.5px, hide verbose explainer on phone) */
+    .mlx-moat-card {
+        padding: 12px 14px !important;
+        margin-bottom: 10px !important;
+    }
+    .mlx-moat-desc {
+        display: none !important;
+    }
+    .mlx-moat-card span,
+    .mlx-moat-card div {
+        font-size: 13.5px !important;
+    }
+    .mlx-moat-card .mlx-moat-score-num {
+        font-size: 34px !important;
+    }
+    .mlx-moat-card hr {
+        margin: 8px 0 !important;
+    }
+
+    /* Master Conviction Score + 2-Column Mobile Score Grid (F-Score / Z-Score / ROIC / MoS) */
+    .mlx-conviction-card {
+        padding: 12px 14px !important;
+        margin-bottom: 10px !important;
+    }
+    .mlx-score-grid {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+        width: 100% !important;
+    }
+    .mlx-score-tile {
+        min-width: 0 !important;
+        width: 100% !important;
+        padding: 10px 8px !important;
+        box-sizing: border-box !important;
+    }
+    .mlx-score-tile-lbl {
+        font-size: 11.5px !important;
+        color: #cbd5e1 !important;
+    }
+    .mlx-score-tile-val {
+        font-size: 19px !important;
+    }
+    .mlx-score-tile-sub {
+        font-size: 12px !important;
+        color: #b8c4d4 !important;
+    }
+
+    /* Universal 2-Column Mobile KPI Metric Grid (replaces 1-col vertical stacks!) */
+    [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+    }
+    [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] {
+        width: 100% !important;
+        min-width: 0 !important;
+        flex: unset !important;
+    }
+    div[data-testid="stMetric"],
+    div[data-testid="metric-container"] {
+        min-height: 86px !important;
+        padding: 10px 12px !important;
+    }
+
+    /* 9 Dashboard Section Tabs -> ONE Single Horizontally-Scrollable Chip Row (44px touch chips!) */
+    .st-key-mlx_dash_tabs div[data-testid="stRadio"] [role="radiogroup"] {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        -webkit-overflow-scrolling: touch !important;
+        scroll-snap-type: x proximity !important;
+        gap: 8px !important;
+        padding: 4px 2px 8px 2px !important;
+        scrollbar-width: none !important;
+        max-width: 100% !important;
+    }
+    .st-key-mlx_dash_tabs div[data-testid="stRadio"] [role="radiogroup"]::-webkit-scrollbar {
+        display: none !important;
+    }
+    .st-key-mlx_dash_tabs div[data-testid="stRadio"] label {
+        flex: 0 0 auto !important;
+        white-space: nowrap !important;
+        min-height: 44px !important;
+        padding: 10px 15px !important;
+        border-radius: 999px !important;
+        scroll-snap-align: center !important;
+        background: #1c2030 !important;
+        border: 1px solid rgba(148, 163, 184, 0.24) !important;
+        color: #e2e8f0 !important;
+    }
+    /* Hide the radio dot inside pill chips while keeping <input> fully interactive */
+    .st-key-mlx_dash_tabs div[data-testid="stRadio"] label > div:first-child {
+        width: 0 !important;
+        min-width: 0 !important;
+        height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+        opacity: 0 !important;
+    }
+    .st-key-mlx_dash_tabs div[data-testid="stRadio"] label:has(input:checked) {
+        background: #2962ff !important;
+        border-color: #60a5fa !important;
+        color: #ffffff !important;
+        box-shadow: 0 2px 10px rgba(41, 98, 255, 0.42) !important;
+    }
+    .st-key-mlx_dash_tabs div[data-testid="stRadio"] label:has(input:checked) p {
+        color: #ffffff !important;
+        font-weight: 700 !important;
+    }
 }
 </style>"""
 
