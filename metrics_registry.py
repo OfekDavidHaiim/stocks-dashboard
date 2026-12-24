@@ -185,9 +185,11 @@ def format_dcf_cap_notice(raw_growth_pct: Optional[float], *, lang: str = "en") 
     )
 
 
-# --- Time Machine Verdict & Accuracy Summary (Stage 4 P0-3) ---
+# --- Time Machine Verdict & Accuracy Summary (Layer A Item 3 — strict aligned thresholds) ---
 TM_ACCURATE_MAX_ERR_PCT: float = 15.0
 TM_ROUGH_MAX_ERR_PCT: float = 40.0
+TM_STRONG_MIN_ACC_PCT: float = 100.0 - TM_ACCURATE_MAX_ERR_PCT  # 85.0% (|error| <= 15%)
+TM_ROUGH_MIN_ACC_PCT: float = 100.0 - TM_ROUGH_MAX_ERR_PCT      # 60.0% (|error| 15%–40%)
 
 
 def time_machine_verdict(error_pct: float, *, lang: str = "en") -> str:
@@ -200,30 +202,59 @@ def time_machine_verdict(error_pct: float, *, lang: str = "en") -> str:
     return "❌ החטיא" if lang == "he" else "❌ Missed"
 
 
-def time_machine_accuracy_summary(avg_accuracy_pct: float, *, lang: str = "en") -> tuple[str, str]:
+def time_machine_accuracy_summary(
+    avg_accuracy_pct: float,
+    *,
+    avg_error_pct: Optional[float] = None,
+    model_errors: Optional[list[float]] = None,
+    lang: str = "en",
+) -> tuple[str, str]:
     """
-    Derive summary tone & text strictly from computed Average Accuracy % (0–100).
-    Makes 'Accuracy 0.0% + historically accurate' structurally impossible.
+    Derive summary tone & text strictly from computed Mean Accuracy % + Avg Error % + declared thresholds:
+      - Strong (success):   Accuracy >= 85% AND Avg Error <= 15%  (aligned with ✅ Accurate band)
+      - Moderate (warning): Accuracy 60%–85%                      (aligned with 🟡 Rough band — NEVER praised as 'accurate'!)
+      - Poor (error):       Accuracy < 60%                        (aligned with ❌ Missed band)
+    Makes praising a 65% or 0% backtest as 'historically accurate' structurally impossible.
     Returns (severity: 'success'|'warning'|'error', message_text).
     """
     acc = max(0.0, min(100.0, float(avg_accuracy_pct)))
-    if acc >= 60.0:
+    err = float(avg_error_pct) if avg_error_pct is not None else max(0.0, 100.0 - acc)
+
+    counts_en = ""
+    counts_he = ""
+    if model_errors:
+        n_tot = len(model_errors)
+        n_acc = sum(1 for e in model_errors if abs(float(e)) <= TM_ACCURATE_MAX_ERR_PCT)
+        n_rough = sum(1 for e in model_errors if TM_ACCURATE_MAX_ERR_PCT < abs(float(e)) <= TM_ROUGH_MAX_ERR_PCT)
+        n_miss = n_tot - n_acc - n_rough
+        counts_en = f"; {n_acc}/{n_tot} accurate, {n_rough}/{n_tot} rough, {n_miss}/{n_tot} missed"
+        counts_he = f"; {n_acc}/{n_tot} מדויקים, {n_rough}/{n_tot} מקורבים, {n_miss}/{n_tot} החטיאו"
+
+    if acc >= TM_STRONG_MIN_ACC_PCT and err <= TM_ACCURATE_MAX_ERR_PCT:
         msg = (
-            f"דיוק ממוצע היסטורי: **{acc:.1f}%** — המודלים היו מדויקים יחסית היסטורית עבור מניה זו."
+            f"דיוק ממוצע היסטורי: **{acc:.1f}%** (שגיאה ממוצעת **{err:.1f}%**{counts_he}) — "
+            f"התאמה היסטורית חזקה (סף מוצהר: דיוק ≥{TM_STRONG_MIN_ACC_PCT:.0f}% ושגיאה ממוצעת ≤{TM_ACCURATE_MAX_ERR_PCT:.0f}%)."
             if lang == "he"
-            else f"Mean Backtest Accuracy: **{acc:.1f}%** — The model has historically been accurate for this stock."
+            else f"Mean Backtest Accuracy: **{acc:.1f}%** (Avg Error **{err:.1f}%**{counts_en}) — "
+                 f"Strong historical alignment (declared threshold: ≥{TM_STRONG_MIN_ACC_PCT:.0f}% accuracy and ≤{TM_ACCURATE_MAX_ERR_PCT:.0f}% avg error)."
         )
         return "success", msg
-    if acc >= 30.0:
+
+    if acc >= TM_ROUGH_MIN_ACC_PCT:
         msg = (
-            f"דיוק ממוצע היסטורי: **{acc:.1f}%** — המודלים היו בכיוון הכללי, אך עם סטיות משמעותיות."
+            f"דיוק ממוצע היסטורי: **{acc:.1f}%** (שגיאה ממוצעת **{err:.1f}%**{counts_he}) — "
+            f"התאמה כיוונית חלקית בלבד עם סטיות מהותיות (טווח בינוני {TM_ROUGH_MIN_ACC_PCT:.0f}%–{TM_STRONG_MIN_ACC_PCT:.0f}%; סף דיוק גבוה הוא ≥{TM_STRONG_MIN_ACC_PCT:.0f}%)."
             if lang == "he"
-            else f"Mean Backtest Accuracy: **{acc:.1f}%** — The model has been roughly right, with notable misses."
+            else f"Mean Backtest Accuracy: **{acc:.1f}%** (Avg Error **{err:.1f}%**{counts_en}) — "
+                 f"Moderate / rough directional fit with material error (band: {TM_ROUGH_MIN_ACC_PCT:.0f}%–{TM_STRONG_MIN_ACC_PCT:.0f}%; strong accuracy requires ≥{TM_STRONG_MIN_ACC_PCT:.0f}%)."
         )
         return "warning", msg
+
     msg = (
-        f"דיוק ממוצע היסטורי: **{acc:.1f}%** — המודלים החטיאו משמעותית היסטורית עבור מניה זו (לא ניתן להסתמך על Backtest זה כמדויק)."
+        f"דיוק ממוצע היסטורי: **{acc:.1f}%** (שגיאה ממוצעת **{err:.1f}%**{counts_he}) — "
+        f"התאמה היסטורית חלשה; המודלים החטיאו משמעותית (סף: דיוק <{TM_ROUGH_MIN_ACC_PCT:.0f}% / שגיאה >{TM_ROUGH_MAX_ERR_PCT:.0f}%)."
         if lang == "he"
-        else f"Mean Backtest Accuracy: **{acc:.1f}%** — The model has historically missed badly for this stock."
+        else f"Mean Backtest Accuracy: **{acc:.1f}%** (Avg Error **{err:.1f}%**{counts_en}) — "
+             f"Poor historical fit; models missed materially (threshold: <{TM_ROUGH_MIN_ACC_PCT:.0f}% accuracy / >{TM_ROUGH_MAX_ERR_PCT:.0f}% avg error)."
     )
     return "error", msg

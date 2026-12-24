@@ -10017,8 +10017,13 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
                                                         _mean_acc_all = (sum(max(0.0, 100.0 - e) for e in model_errors.values()) / len(model_errors)) if model_errors else 0.0
                                                         ap4.metric("Mean Model Accuracy", f"{_mean_acc_all:.1f}%", f"Avg Error {_avg_err_all:.1f}%", delta_color="off")
 
-                                                        # Text derived STRICTLY from computed Mean Accuracy % (never praises 0% accuracy!)
-                                                        _acc_sev, _acc_msg = time_machine_accuracy_summary(_mean_acc_all, lang=st.session_state.language)
+                                                        # Text derived STRICTLY from computed Mean Accuracy % + Avg Error % + declared thresholds
+                                                        _acc_sev, _acc_msg = time_machine_accuracy_summary(
+                                                            _mean_acc_all,
+                                                            avg_error_pct=_avg_err_all,
+                                                            model_errors=list(model_errors.values()),
+                                                            lang=st.session_state.language,
+                                                        )
                                                         if _acc_sev == "success":
                                                             st.success(_acc_msg)
                                                         elif _acc_sev == "warning":
