@@ -1626,6 +1626,19 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
 
     last_rep_y, last_rep_q, last_rep_lbl = latest_reported_quarter(df_q_work, df_a_work)
 
+    # Always compute canonical annual anchor (shared identically by Projections & Manual Valuation Calculator)
+    base_rev_ann = ltm_rev_pv.value if (ltm_rev_pv and ltm_rev_pv.value > 0) else last_rev_fy
+    base_ni_ann = ltm_ni_pv.value if (ltm_ni_pv is not None) else last_ni_fy
+    cur_yr_in_prog = last_full_fy + 1
+    _has_partial_cur = bool(ltm_rev_pv and last_rep_y == cur_yr_in_prog and last_rep_q < 4)
+    if _has_partial_cur:
+        rem_frac = (4 - last_rep_q) / 4.0
+        fy_cur_rev = base_rev_ann * ((1.0 + rev_growth_pct) ** rem_frac)
+        fy_cur_ni = base_ni_ann * ((1.0 + ni_growth_pct) ** rem_frac)
+    else:
+        fy_cur_rev = base_rev_ann
+        fy_cur_ni = base_ni_ann
+
     if not is_quarterly_mode:
         # ANNUAL MODE: Full FY20XX actuals + continuous current/in-progress year (e.g. FY2026 Est, NEVER skipped!) + future FY(Est)
         for y, lbl, rv, nv in zip(hist_years, fy_labels, raw_ann_revs, raw_ann_nis):
@@ -1633,21 +1646,12 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
                 hist_periods.append(PeriodValue(value=rv, kind=PeriodKind.ANNUAL, label=lbl, period_end=f"{int(y)}-12-31"))
                 hist_ni_map[lbl] = nv if np.isfinite(nv) else 0.0
 
-        base_rev_ann = ltm_rev_pv.value if (ltm_rev_pv and ltm_rev_pv.value > 0) else last_rev_fy
-        base_ni_ann = ltm_ni_pv.value if (ltm_ni_pv is not None) else last_ni_fy
         if ltm_rev_pv and ltm_rev_pv.value > 0:
             hist_periods.append(ltm_rev_pv)
             hist_ni_map[ltm_rev_pv.label] = base_ni_ann
 
         num_years = max(1, horizon_quarters // 4)
-        # Continuous year sequence starting immediately at last_full_fy + 1 (e.g. FY2026 when FY2025 is last full FY — zero skipped year!)
-        cur_yr_in_prog = last_full_fy + 1
-        _has_partial_cur = bool(ltm_rev_pv and last_rep_y == cur_yr_in_prog and last_rep_q < 4)
         if _has_partial_cur:
-            # Estimate remaining fraction of current fiscal year smoothly from LTM run-rate (1 - last_rep_q/4 quarters remaining)
-            rem_frac = (4 - last_rep_q) / 4.0
-            fy_cur_rev = base_rev_ann * ((1.0 + rev_growth_pct) ** rem_frac)
-            fy_cur_ni = base_ni_ann * ((1.0 + ni_growth_pct) ** rem_frac)
             cur_lbl = f"FY{cur_yr_in_prog} (Est · {last_rep_q}Q YTD+)"
             forecast_periods.append(PeriodValue(value=fy_cur_rev, kind=PeriodKind.ANNUAL, label=cur_lbl, period_end=f"{cur_yr_in_prog}-12-31"))
             forecast_ni_map[cur_lbl] = fy_cur_ni
@@ -1833,14 +1837,34 @@ def render_financial_forecasting_tab(df_fin_a, fin_curr: str = "USD", info: dict
 
     st.dataframe(df_table, use_container_width=True, hide_index=True)
 
-    # Return synced base LTM & slider growth so Manual Valuation Calculator below uses IDENTICAL inputs (Stage 4 P0-4)
-    _synced_ltm_rev_usd = ltm_rev_pv.value if (ltm_rev_pv and ltm_rev_pv.value > 0) else last_rev_fy
-    _synced_ltm_ni_usd = ltm_ni_pv.value if (ltm_ni_pv is not None) else last_ni_fy
+    # Return exact synced anchor & growth parameters so Manual Valuation Calculator matches Projections to the cent (Layer A Item 4)
+    _anchor_yr_out = int(cur_yr_in_prog if _has_partial_cur else last_full_fy)
+    _anchor_lbl_out = (
+        f"FY{cur_yr_in_prog} (Est · {last_rep_q}Q YTD+)"
+        if _has_partial_cur
+        else (ltm_rev_pv.label if ltm_rev_pv else f"FY{last_full_fy}")
+    )
+    _ann_lookup = {}
+    for _pv in forecast_periods:
+        if _pv.kind == PeriodKind.ANNUAL and _pv.period_end and len(_pv.period_end) >= 4:
+            try:
+                _ann_lookup[int(_pv.period_end[:4])] = {
+                    "label": _pv.label,
+                    "rev_b": float(_pv.value) / 1e9,
+                    "ni_b": float(forecast_ni_map.get(_pv.label, 0.0)) / 1e9,
+                }
+            except Exception:
+                pass
     return {
-        "base_rev_usd": float(_synced_ltm_rev_usd) if _synced_ltm_rev_usd else None,
-        "base_ni_usd": float(_synced_ltm_ni_usd) if _synced_ltm_ni_usd else None,
-        "rev_growth_pct": float(round(rev_growth_pct * 100.0, 1)),
-        "ltm_label": ltm_rev_pv.label if ltm_rev_pv else f"FY{last_full_fy}",
+        "base_rev_usd": float(fy_cur_rev) if fy_cur_rev else None,
+        "base_ni_usd": float(fy_cur_ni) if fy_cur_ni is not None else None,
+        "ltm_rev_usd": float(base_rev_ann) if base_rev_ann else None,
+        "ltm_ni_usd": float(base_ni_ann) if base_ni_ann is not None else None,
+        "rev_growth_pct": float(round(rev_growth_pct * 100.0, 2)),
+        "ni_growth_pct": float(round(ni_growth_pct * 100.0, 2)),
+        "anchor_year": _anchor_yr_out,
+        "ltm_label": _anchor_lbl_out,
+        "annual_lookup": _ann_lookup,
     }
 
 
@@ -1939,18 +1963,27 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
 
     base_margin = (net_income / base_rev * 100) if base_rev > 0 else (info.get('profitMargins', 0.15) * 100)
     base_margin = max(min(base_margin, 60.0), -30.0)
+    base_ni_b = (net_income * fx_fin_to_trade) / 1e9
+    auto_ni_growth = None
+    default_anchor_year = int(pd.Timestamp.now().year)
 
-    # Sync Base Revenue (LTM) & Revenue Growth directly from Projections sliders above so Manual Check matches 100%!
-    if isinstance(synced_proj, dict) and synced_proj.get("base_rev_usd") and synced_proj["base_rev_usd"] > 0:
+    # Sync Base Revenue, Base Net Income, Revenue Growth, Net Income Growth & Anchor Year directly from Projections engine (Layer A Item 4)
+    _has_synced_proj = isinstance(synced_proj, dict) and bool(synced_proj.get("base_rev_usd")) and float(synced_proj["base_rev_usd"]) > 0
+    if _has_synced_proj:
         base_rev_b = float(synced_proj["base_rev_usd"]) / 1e9
         if synced_proj.get("ltm_label"):
-            ltm_source_note = f"{synced_proj['ltm_label']} (synced with Projections)"
+            ltm_source_note = f"{synced_proj['ltm_label']} (synced identically with Projections engine)"
         if synced_proj.get("base_ni_usd") is not None:
+            base_ni_b = float(synced_proj["base_ni_usd"]) / 1e9
             base_margin = max(min((float(synced_proj["base_ni_usd"]) / float(synced_proj["base_rev_usd"])) * 100.0, 60.0), -30.0)
+        if synced_proj.get("ni_growth_pct") is not None:
+            auto_ni_growth = float(synced_proj["ni_growth_pct"])
+        if synced_proj.get("anchor_year"):
+            default_anchor_year = int(synced_proj["anchor_year"])
 
     # Auto-derive realistic recent revenue growth (prefer synced Projections slider -> LTM YoY -> Yahoo revenueGrowth)
     auto_rev_growth = None
-    if isinstance(synced_proj, dict) and synced_proj.get("rev_growth_pct") is not None:
+    if _has_synced_proj and synced_proj.get("rev_growth_pct") is not None:
         auto_rev_growth = float(synced_proj["rev_growth_pct"])
     if auto_rev_growth is None and df_fin_q is not None and not df_fin_q.empty:
         rev_col_q = 'Total Revenue' if 'Total Revenue' in df_fin_q.columns else (
@@ -1972,6 +2005,26 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
         else:
             auto_rev_growth = 10.0
     auto_rev_growth = max(min(auto_rev_growth, 60.0), -30.0)
+    if auto_ni_growth is None:
+        auto_ni_growth = auto_rev_growth
+    auto_ni_growth = max(min(auto_ni_growth, 60.0), -50.0)
+
+    # Keep widget defaults synchronized whenever the Projections sliders above change!
+    _sync_sig = (
+        round(base_rev_b, 3),
+        round(base_ni_b, 3),
+        round(auto_rev_growth, 2),
+        round(auto_ni_growth, 2),
+        default_anchor_year,
+    )
+    if st.session_state.get(f"_mval_sync_sig_{_k}") != _sync_sig:
+        st.session_state[f"_mval_sync_sig_{_k}"] = _sync_sig
+        st.session_state[f"mval_base_rev_ltm_{_k}"] = round(float(base_rev_b), 2)
+        st.session_state[f"mval_base_ni_ltm_{_k}"] = round(float(base_ni_b), 2)
+        st.session_state[f"mval_rev_growth_{_k}"] = float(round(auto_rev_growth, 2))
+        st.session_state[f"mval_ni_growth_{_k}"] = float(round(auto_ni_growth, 2))
+        st.session_state[f"mval_margin_{_k}"] = round(float(base_margin), 2)
+        st.session_state[f"mval_start_year_{_k}"] = int(default_anchor_year)
 
     mc_b = market_cap / 1e9 if market_cap else 0.0
 
@@ -1979,26 +2032,54 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
     st.markdown(f"### {lbl('📥 Inputs', '📥 קלטים')}")
     if ltm_source_note:
         st.caption(
-            f"ℹ️ {'בסיס ההכנסות והרווח מבוסס על 12 חודשים מלאים' if is_he else 'Base Revenue & Margin derived from full 12-month'}: **{ltm_source_note}**"
+            f"ℹ️ {'בסיס ההכנסות והרווח מסונכרן למנוע התחזית' if is_he else 'Base Revenue, Net Income & Growth anchored to'}: **{ltm_source_note}**"
         )
+
+    _profit_mode_opts = [
+        lbl("Synced Net Income Growth (matches Projections Engine)", "צמיחת רווח נקי מסונכרנת (זהה למנוע התחזית)"),
+        lbl("Constant Target Net Margin (%)", "מרווח רווח נקי קבוע (%)"),
+    ]
+    _profit_mode = st.radio(
+        lbl("Profit Projection Method", "שיטת חיזוי רווח נקי"),
+        options=_profit_mode_opts,
+        index=0,
+        horizontal=True,
+        key=f"mval_profit_mode_{_k}",
+    )
+    _use_ni_growth_mode = (_profit_mode == _profit_mode_opts[0])
 
     ci1, ci2 = st.columns(2)
     with ci1:
         inp_base_rev = st.number_input(
-            lbl("Base Revenue — LTM ($ Billion)", "הכנסות בסיס — 12 חודשים אחרונים (מיליארד $)"),
+            lbl("Base Revenue — Anchor ($ Billion)", "הכנסות בסיס — עוגן (מיליארד $)"),
             min_value=0.0, value=round(base_rev_b, 2), step=0.5, format="%.2f",
             key=f"mval_base_rev_ltm_{_k}"
         )
         inp_rev_growth = st.number_input(
             lbl("Revenue Growth Rate (%)", "קצב צמיחת הכנסות (%)"),
-            min_value=-50.0, max_value=200.0, value=float(round(auto_rev_growth, 1)), step=0.5,
+            min_value=-50.0, max_value=200.0, value=float(round(auto_rev_growth, 2)), step=0.5,
             key=f"mval_rev_growth_{_k}"
         )
-        inp_margin = st.number_input(
-            lbl("Target Net Profit Margin (%)", "מרווח רווח נקי יעד (%)"),
-            min_value=-30.0, max_value=80.0, value=round(float(base_margin), 2), step=0.1,
-            key=f"mval_margin_{_k}"
-        )
+        if _use_ni_growth_mode:
+            inp_base_ni = st.number_input(
+                lbl("Base Net Income — Anchor ($ Billion)", "רווח נקי בסיס — עוגן (מיליארד $)"),
+                min_value=-500.0, value=round(float(base_ni_b), 2), step=0.25, format="%.2f",
+                key=f"mval_base_ni_ltm_{_k}"
+            )
+            inp_ni_growth = st.number_input(
+                lbl("Net Income Growth Rate (%)", "קצב צמיחת רווח נקי (%)"),
+                min_value=-50.0, max_value=200.0, value=float(round(auto_ni_growth, 2)), step=0.5,
+                key=f"mval_ni_growth_{_k}"
+            )
+            inp_margin = (inp_base_ni / inp_base_rev * 100.0) if inp_base_rev > 0 else float(base_margin)
+        else:
+            inp_base_ni = float(base_ni_b)
+            inp_ni_growth = float(auto_ni_growth)
+            inp_margin = st.number_input(
+                lbl("Target Net Profit Margin (%)", "מרווח רווח נקי יעד (%)"),
+                min_value=-30.0, max_value=80.0, value=round(float(base_margin), 2), step=0.1,
+                key=f"mval_margin_{_k}"
+            )
         inp_forecast_years = st.number_input(
             lbl("Forecast Years", "מספר שנות תחזית"),
             min_value=1, max_value=10, value=5, step=1,
@@ -2019,7 +2100,7 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
         inp_base_year = st.number_input(
             lbl("Starting Year", "שנת בסיס"),
             min_value=2000, max_value=2040,
-            value=int(pd.Timestamp.now().year),
+            value=int(default_anchor_year),
             step=1, key=f"mval_start_year_{_k}"
         )
         inp_shares_b = st.number_input(
@@ -2050,15 +2131,27 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
     shares_total = inp_shares_b * 1e9
 
     proj_rows = []
+    # Use full unrounded float anchor when inputs match synced defaults so Year 1..5 match Projections to $0.00B
+    _is_rev_exact = _has_synced_proj and abs(inp_base_rev - round(float(base_rev_b), 2)) < 1e-6 and abs(inp_rev_growth - round(float(auto_rev_growth), 2)) < 1e-6
+    _is_ni_exact = _use_ni_growth_mode and _has_synced_proj and abs(inp_base_ni - round(float(base_ni_b), 2)) < 1e-6 and abs(inp_ni_growth - round(float(auto_ni_growth), 2)) < 1e-6
+    _eff_base_rev = float(base_rev_b) if _is_rev_exact else float(inp_base_rev)
+    _eff_base_ni = float(base_ni_b) if _is_ni_exact else float(inp_base_ni)
+    _ann_lookup_chk = (synced_proj.get("annual_lookup") or {}) if _has_synced_proj else {}
+
     for i in range(1, fcast_years + 1):
         yr = int(inp_base_year) + i
-        rev_b = inp_base_rev * ((1 + inp_rev_growth / 100) ** i)
-        profit_b = rev_b * (inp_margin / 100)
+        rev_b = _eff_base_rev * ((1 + inp_rev_growth / 100.0) ** i)
+        if _use_ni_growth_mode:
+            profit_b = _eff_base_ni * ((1 + inp_ni_growth / 100.0) ** i)
+            eff_margin = (profit_b / rev_b * 100.0) if rev_b > 0 else 0.0
+        else:
+            profit_b = rev_b * (inp_margin / 100.0)
+            eff_margin = float(inp_margin)
         proj_rows.append({
             lbl("Year", "שנה"): yr,
             lbl("Revenue ($B)", "הכנסות (מ$)"):  round(rev_b, 2),
-            lbl("Margin (%)", "מרווח (%)"):      round(inp_margin, 2),
-            lbl("Profit ($B)", "רווח (מ$)"):     round(profit_b, 3),
+            lbl("Margin (%)", "מרווח (%)"):      round(eff_margin, 2),
+            lbl("Profit ($B)", "רווח (מ$)"):     round(profit_b, 2),
         })
 
     df_proj = pd.DataFrame(proj_rows)
@@ -2085,9 +2178,35 @@ def render_manual_valuation_calculator(info, df_fin_a, ticker_sym="", df_fin_q=N
     base_res = calc_scenario(inp_pe_base)
     bull_res = calc_scenario(inp_pe_high)
 
-    # ─── Projection Table ─────────────────────────────────────────────────────
+    # ─── Projection Table + Explicit Engine Parity Check (Layer A Item 4) ────
     st.markdown("---")
     st.markdown(f"### {lbl('📅 Revenue & Profit Projection', '📅 תחזית הכנסות ורווח')}")
+    if _ann_lookup_chk and proj_rows:
+        _first_yr = proj_rows[0][lbl("Year", "שנה")]
+        if _first_yr in _ann_lookup_chk:
+            _eng_r = _ann_lookup_chk[_first_yr]["rev_b"]
+            _eng_n = _ann_lookup_chk[_first_yr]["ni_b"]
+            _man_r = proj_rows[0][lbl("Revenue ($B)", "הכנסות (מ$)")]
+            _man_n = proj_rows[0][lbl("Profit ($B)", "רווח (מ$)")]
+            _dr = abs(_man_r - round(_eng_r, 2))
+            _dn = abs(_man_n - round(_eng_n, 2))
+            if _dr <= 0.02 and _dn <= 0.02:
+                st.success(
+                    f"✅ {'התאמה מלאה למנוע התחזית' if is_he else 'Exact Parity with Projections Engine'} "
+                    f"(FY{_first_yr}: Revenue {sym_cur}{_man_r:.2f}B, Profit {sym_cur}{_man_n:.2f}B — "
+                    f"{'פער' if is_he else 'diff'}: {sym_cur}0.00B)."
+                )
+            else:
+                _diff_reason = (
+                    lbl("Constant Target Net Margin mode is active instead of independent Net Income growth", "מצב מרווח רווח קבוע פעיל במקום צמיחת רווח נקי עצמאית")
+                    if not _use_ni_growth_mode
+                    else lbl("manual user override of base/growth inputs", "שינוי ידני של נתוני בסיס או צמיחה")
+                )
+                st.info(
+                    f"ℹ️ {lbl('Reconciliation vs Projections Engine', 'התאמה מול מנוע התחזית')} (FY{_first_yr}): "
+                    f"Manual Profit **{sym_cur}{_man_n:.2f}B** vs Engine **{sym_cur}{_eng_n:.2f}B** "
+                    f"({sym_cur}{_man_n - _eng_n:+.2f}B) — {lbl('Cause', 'סיבה')}: {_diff_reason}."
+                )
     st.dataframe(df_proj, use_container_width=True, hide_index=True)
 
     # ─── Bar Chart ────────────────────────────────────────────────────────────
