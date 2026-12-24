@@ -62,10 +62,14 @@ from periods import (
 from metrics_registry import (
     DCF_GROWTH_CAP_PCT,
     METRICS,
+    TM_ACCURATE_MAX_ERR_PCT,
+    TM_ROUGH_MAX_ERR_PCT,
     compute_margin_of_safety,
     compute_upside_to_fair_value,
     describe_extreme_mos,
     format_dcf_cap_notice,
+    time_machine_verdict,
+    time_machine_accuracy_summary,
 )
 from freshness import (
     DatasetFreshness,
@@ -9468,6 +9472,19 @@ with _app_page_slot.container():
                                         _def_yr_idx = len(valid_years) - 1
                                     selected_year = st.selectbox(tr("select_historical_year"), valid_years, index=_def_yr_idx, key=f"tm_selected_year_{ticker_input}")
                                     projection_years = st.slider(tr("select_forecast_horizon"), min_value=1, max_value=5, value=3 if int(selected_year) <= current_year - 3 else 5, step=1, key=f"backtest_horizon_{ticker_input}_{selected_year}")
+                                    # Year-switch skeleton slot so changing year never shows prior year's data under new year
+                                    _tm_yr_slot = st.empty()
+                                    _tm_yr_key = view_key("TimeMachine", ticker_input, f"{selected_year}_{projection_years}")
+                                    begin_slot_transition(
+                                        _tm_yr_slot,
+                                        "_rendered_tm_yr_key",
+                                        _tm_yr_key,
+                                        f"{ticker_input} ({selected_year} · {projection_years}Y)",
+                                        include_header=False,
+                                        scroll=False,
+                                    )
+                                    commit_slot_key("_rendered_tm_yr_key", _tm_yr_key)
+                                    _tm_yr_slot.empty()
 
                                     if selected_year:
                                         target_year = selected_year + projection_years
@@ -9774,6 +9791,12 @@ with _app_page_slot.container():
                                                 # --- Full model results table ---
                                                 st.markdown("---")
                                                 st.markdown(f"### 📈 All Models — {projection_years}-Year Results")
+                                                if actual_target_price is not None:
+                                                    st.caption(
+                                                        f"📌 Verdict thresholds: ✅ Accurate (|error| ≤ {TM_ACCURATE_MAX_ERR_PCT:.0f}%) · "
+                                                        f"🟡 Rough ({TM_ACCURATE_MAX_ERR_PCT:.0f}%–{TM_ROUGH_MAX_ERR_PCT:.0f}%) · "
+                                                        f"❌ Missed (> {TM_ROUGH_MAX_ERR_PCT:.0f}%)"
+                                                    )
                                                 result_rows = []
                                                 model_errors = {}  # for accuracy chart
                                                 for mname, mdata in hist_models.items():
@@ -9788,8 +9811,8 @@ with _app_page_slot.container():
                                                     }
                                                     if actual_target_price is not None:
                                                         err_pct = abs(fp - actual_target_price) / actual_target_price * 100
-                                                        accuracy = max(0, 100 - err_pct)
-                                                        verdict = "✅" if fp >= actual_target_price * 0.9 else "❌"
+                                                        accuracy = max(0.0, 100.0 - err_pct)
+                                                        verdict = time_machine_verdict(err_pct, lang=st.session_state.language)
                                                         row["Actual Price"] = f"{cs()}{actual_target_price:.2f}"
                                                         row["Error %"] = f"{err_pct:.1f}%"
                                                         row["Accuracy"] = f"{accuracy:.0f}%"
@@ -9806,17 +9829,23 @@ with _app_page_slot.container():
                                                     st.subheader(tr("performance_at_target_year").format(year=target_year, date=actual_target_date))
 
                                                     # Comparison metrics
-                                                    ap1, ap2, ap3 = st.columns(3)
+                                                    ap1, ap2, ap3, ap4 = st.columns(4)
                                                     ap1.metric(tr("actual_closing_price_in_year").format(year=target_year), f"{cs()}{actual_target_price:.2f}")
                                                     ap2.metric(tr("projected_target_price"), f"{cs()}{avg_target:.2f}")
                                                     actual_cagr = ((actual_target_price / hist_price) ** (1 / projection_years) - 1) * 100 if hist_price > 0 and projection_years > 0 else 0
                                                     ap3.metric("Actual CAGR", f"{actual_cagr:.1f}%")
+                                                    _avg_err_all = (sum(model_errors.values()) / len(model_errors)) if model_errors else 100.0
+                                                    _mean_acc_all = (sum(max(0.0, 100.0 - e) for e in model_errors.values()) / len(model_errors)) if model_errors else 0.0
+                                                    ap4.metric("Mean Model Accuracy", f"{_mean_acc_all:.1f}%", f"Avg Error {_avg_err_all:.1f}%", delta_color="off")
 
-                                                    diff_pct = ((actual_target_price - avg_target) / avg_target) * 100
-                                                    if actual_target_price >= avg_target:
-                                                        st.success(tr("success_beat_target").format(years=projection_years, pct=diff_pct))
+                                                    # Text derived STRICTLY from computed Mean Accuracy % (never praises 0% accuracy!)
+                                                    _acc_sev, _acc_msg = time_machine_accuracy_summary(_mean_acc_all, lang=st.session_state.language)
+                                                    if _acc_sev == "success":
+                                                        st.success(_acc_msg)
+                                                    elif _acc_sev == "warning":
+                                                        st.warning(_acc_msg)
                                                     else:
-                                                        st.warning(tr("warning_miss_target").format(year=target_year, pct=abs(diff_pct)))
+                                                        st.error(_acc_msg)
 
                                                     # --- Accuracy bar chart ---
                                                     model_names_chart = list(model_errors.keys())
@@ -9824,7 +9853,11 @@ with _app_page_slot.container():
                                                     errors_chart = [model_errors[m] for m in model_names_chart]
 
                                                     fig_accuracy = go.Figure()
-                                                    bar_colors_chart = ['#10B981' if p >= actual_target_price * 0.9 else '#F87171' for p in projected_prices_chart]
+                                                    bar_colors_chart = [
+                                                        '#10B981' if model_errors[m] <= TM_ACCURATE_MAX_ERR_PCT
+                                                        else ('#F59E0B' if model_errors[m] <= TM_ROUGH_MAX_ERR_PCT else '#F87171')
+                                                        for m in model_names_chart
+                                                    ]
                                                     fig_accuracy.add_trace(go.Bar(
                                                         x=model_names_chart,
                                                         y=projected_prices_chart,

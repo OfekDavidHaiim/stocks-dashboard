@@ -182,3 +182,47 @@ def format_dcf_cap_notice(raw_growth_pct: Optional[float], *, lang: str = "en") 
         f"ℹ️ Note: Input / analyst 5Y growth ({g:+.1f}%) exceeds our institutional DCF guardrail — "
         f"automatically capped at **{DCF_GROWTH_CAP_PCT:.1f}%** inside the 20-year DCF models to prevent unrealistic compounding."
     )
+
+
+# --- Time Machine Verdict & Accuracy Summary (Stage 4 P0-3) ---
+TM_ACCURATE_MAX_ERR_PCT: float = 15.0
+TM_ROUGH_MAX_ERR_PCT: float = 40.0
+
+
+def time_machine_verdict(error_pct: float, *, lang: str = "en") -> str:
+    """Single verdict rule derived strictly from absolute forecast error % (never ✅ on +108% misses!)."""
+    a = abs(float(error_pct))
+    if a <= TM_ACCURATE_MAX_ERR_PCT:
+        return "✅ מדויק" if lang == "he" else "✅ Accurate"
+    if a <= TM_ROUGH_MAX_ERR_PCT:
+        return "🟡 מקורב" if lang == "he" else "🟡 Rough"
+    return "❌ החטיא" if lang == "he" else "❌ Missed"
+
+
+def time_machine_accuracy_summary(avg_accuracy_pct: float, *, lang: str = "en") -> tuple[str, str]:
+    """
+    Derive summary tone & text strictly from computed Average Accuracy % (0–100).
+    Makes 'Accuracy 0.0% + historically accurate' structurally impossible.
+    Returns (severity: 'success'|'warning'|'error', message_text).
+    """
+    acc = max(0.0, min(100.0, float(avg_accuracy_pct)))
+    if acc >= 60.0:
+        msg = (
+            f"דיוק ממוצע היסטורי: **{acc:.1f}%** — המודלים היו מדויקים יחסית היסטורית עבור מניה זו."
+            if lang == "he"
+            else f"Mean Backtest Accuracy: **{acc:.1f}%** — The model has historically been accurate for this stock."
+        )
+        return "success", msg
+    if acc >= 30.0:
+        msg = (
+            f"דיוק ממוצע היסטורי: **{acc:.1f}%** — המודלים היו בכיוון הכללי, אך עם סטיות משמעותיות."
+            if lang == "he"
+            else f"Mean Backtest Accuracy: **{acc:.1f}%** — The model has been roughly right, with notable misses."
+        )
+        return "warning", msg
+    msg = (
+        f"דיוק ממוצע היסטורי: **{acc:.1f}%** — המודלים החטיאו משמעותית היסטורית עבור מניה זו (לא ניתן להסתמך על Backtest זה כמדויק)."
+        if lang == "he"
+        else f"Mean Backtest Accuracy: **{acc:.1f}%** — The model has historically missed badly for this stock."
+    )
+    return "error", msg
