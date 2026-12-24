@@ -6550,12 +6550,12 @@ def create_stock_price_chart(df: pd.DataFrame, ticker_symbol: str, show_bollinge
         ))
 
     fig.update_layout(
-        title=f"<b>{ticker_symbol} - {tr('price_history_ma')}</b>",
+        title=dict(text=f"<b>{ticker_symbol} - {tr('price_history_ma')}</b>", x=0.01, xanchor="left", font=dict(size=14)),
         xaxis_title=tr("date_label"),
         yaxis_title=tr("stock_price_usd"),
         hovermode="x unified",
-        margin=dict(t=60, b=20, l=40, r=40),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+        margin=dict(t=52, b=66, l=46, r=20),
+        legend=dict(orientation="h", yanchor="top", y=-0.20, xanchor="center", x=0.5, font=dict(size=11))
     )
 
     return fig
