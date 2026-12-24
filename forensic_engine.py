@@ -251,8 +251,9 @@ def compute_forensic_analysis(
         invested_capital = assets_1 - cl_1
 
     if nopat is not None and invested_capital and invested_capital > 0:
-        roic_pct = round(min(max((nopat / invested_capital) * 100.0, -50.0), 120.0), 2)
-        roic_spread = round(roic_pct - wacc_pct, 2)
+        roic_pct = round(min(max((nopat / invested_capital) * 100.0, -50.0), 120.0), 1)
+        wacc_pct = round(float(wacc_pct), 1)
+        roic_spread = round(roic_pct - wacc_pct, 1)
         if roic_spread >= 8.0:
             roic_zone_en, roic_zone_he, roic_color = "Elite Value Compounder", "מכונת יצירת ערך (Compounder)", "#089981"
         elif roic_spread >= 2.0:
@@ -372,7 +373,8 @@ def compute_forensic_analysis(
         models = {k: v for k, v in valuations.items() if k != "_meta" and isinstance(v, dict) and "intrinsic_value" in v}
         if models:
             avg_intrinsic = sum(float(v["intrinsic_value"]) for v in models.values()) / len(models)
-            mos_pct = ((avg_intrinsic - curr_price) / curr_price) * 100.0
+            # Unified Margin of Safety formula: (IV - Price) / IV * 100 (matches Valuation Consensus tab exactly!)
+            mos_pct = ((avg_intrinsic - curr_price) / avg_intrinsic) * 100.0 if avg_intrinsic > 0 else 0.0
             if mos_pct >= 15.0:
                 green_flags.append(
                     f"תמחור אטרקטיבי: אפסייד של +{mos_pct:.1f}% לפי קונצנזוס 9 מודלי הערכת השווי"
@@ -455,7 +457,7 @@ def compute_forensic_analysis(
         },
         "roic_wacc": {
             "roic": roic_pct,
-            "wacc": round(wacc_pct, 2),
+            "wacc": round(wacc_pct, 1),
             "spread": roic_spread,
             "zone_en": roic_zone_en,
             "zone_he": roic_zone_he,

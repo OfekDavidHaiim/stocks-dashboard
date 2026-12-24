@@ -30,6 +30,7 @@ from forensic_engine import compute_forensic_analysis, generate_investment_memo_
 from portfolio_xray import render_portfolio_xray
 from screener_v2 import render_screener_v2_hub
 from market_pulse import render_market_pulse_page
+from formatting import fmt_money, fmt_price, fmt_pct, fmt_pct_already, fmt_ratio, fmt_num
 
 IS_CLOUD_MODE = bool(os.environ.get("RENDER") or os.environ.get("MOATLYX_CLOUD"))
 WATCHLISTS_FILE = "watchlists.json"
@@ -599,14 +600,17 @@ st.markdown(
             font-family: 'Outfit', 'Rubik', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
         }
         
-        /* Sidebar styling */
+        /* Sidebar styling (exclude Material Symbols icon elements so collapse arrow renders cleanly) */
         section[data-testid="stSidebar"] {
             background-color: #1c2030 !important;
             border-right: 1px solid #2a2e39 !important;
         }
-        section[data-testid="stSidebar"] * {
+        section[data-testid="stSidebar"] *:not([data-testid="stIconMaterial"]):not(.material-symbols-rounded):not(.material-symbols-outlined):not(span[class*="icon"]) {
             color: #d1d4dc !important;
             font-family: 'Outfit', 'Rubik', sans-serif !important;
+        }
+        [data-testid="stIconMaterial"], .material-symbols-rounded, .material-symbols-outlined {
+            font-family: 'Material Symbols Rounded', 'Material Icons', sans-serif !important;
         }
         
         /* Headers */
@@ -4000,6 +4004,8 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
             "earnings_per_share_diluted_ttm", "total_shares_outstanding_fundamental",
             "total_debt_fq", "cash_n_short_term_invest_fq",
             "total_revenue_ttm", "free_cash_flow_ttm",
+            "return_on_equity_fq", "return_on_assets_fq",
+            "gross_margin_ttm", "operating_margin_ttm",
             "price_target_average", "price_target_high", "price_target_low",
             "price_target_median", "price_earnings_growth_ttm",
             "recommendation_buy", "recommendation_hold", "recommendation_sell",
@@ -4152,6 +4158,27 @@ def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
                 if vals.get("free_cash_flow_ttm") is not None:
                     try:
                         out["freeCashflow"] = float(vals["free_cash_flow_ttm"])
+                    except Exception:
+                        pass
+                # Store all percentage ratios strictly as fractions (e.g. 1.179 for 117.9%)
+                if vals.get("return_on_equity_fq") is not None:
+                    try:
+                        out["returnOnEquity"] = float(vals["return_on_equity_fq"]) / 100.0
+                    except Exception:
+                        pass
+                if vals.get("return_on_assets_fq") is not None:
+                    try:
+                        out["returnOnAssets"] = float(vals["return_on_assets_fq"]) / 100.0
+                    except Exception:
+                        pass
+                if vals.get("gross_margin_ttm") is not None:
+                    try:
+                        out["grossMargins"] = float(vals["gross_margin_ttm"]) / 100.0
+                    except Exception:
+                        pass
+                if vals.get("operating_margin_ttm") is not None:
+                    try:
+                        out["operatingMargins"] = float(vals["operating_margin_ttm"]) / 100.0
                     except Exception:
                         pass
                 # Analyst Price Targets & PEG Ratio
@@ -7286,7 +7313,20 @@ if st.session_state.page_selector == "Dashboard":
         _load_lbl = "🔍 טען" if st.session_state.language == "he" else "🔍 Load"
         _submitted_ticker = _tf_c2.form_submit_button(_load_lbl, use_container_width=True, type="primary")
     if _submitted_ticker and _typed_ticker:
-        st.session_state.selected_ticker = _typed_ticker
+        if _typed_ticker != st.session_state.selected_ticker:
+            # Validate new ticker BEFORE mutating state so an invalid ticker never destroys the current dashboard
+            with st.spinner(tr("pulling_data").format(ticker=_typed_ticker)):
+                _chk_res = fetch_financial_data(_typed_ticker)
+                _chk_hist = _chk_res[6] if _chk_res and len(_chk_res) >= 7 else None
+            if _chk_hist is not None and not _chk_hist.empty:
+                st.session_state.selected_ticker = _typed_ticker
+            else:
+                _inv_msg = (
+                    f"❌ הטיקר '{_typed_ticker}' לא נמצא או אינו תקין. שמרתי את הדשבורד הקודם ({st.session_state.selected_ticker})."
+                    if st.session_state.language == "he"
+                    else f"❌ Ticker '{_typed_ticker}' was not found or has no market data. Keeping previous dashboard ({st.session_state.selected_ticker})."
+                )
+                st.error(_inv_msg)
     ticker_input = st.session_state.selected_ticker
 
     if ticker_input:
@@ -7443,13 +7483,43 @@ if st.session_state.page_selector == "Dashboard":
                     f'<a href="{website}" target="_blank" style="background-color: #2962ff; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 14px; font-weight: bold; font-family: Outfit, Rubik, sans-serif; display: inline-block;">{tr("visit_website")}</a>'
                     if website else ''
                 )
+                # Compute live header price & daily change % directly from history + info (single source of truth)
+                _hdr_price_str = fmt_price(current_price, trade_curr)
+                _hdr_chg_html = ""
+                try:
+                    if history is not None and len(history) >= 2 and "Close" in history.columns:
+                        _p_last = float(history["Close"].iloc[-1])
+                        _p_prev = float(history["Close"].iloc[-2])
+                        if _p_prev > 0:
+                            _day_chg_pct = ((_p_last - _p_prev) / _p_prev) * 100.0
+                            _chg_col = "#089981" if _day_chg_pct >= 0 else "#f23645"
+                            _chg_arrow = "▲" if _day_chg_pct >= 0 else "▼"
+                            _hdr_chg_html = f'<span style="color:{_chg_col};font-weight:700;font-size:15px;margin-left:8px;">{_chg_arrow} {_day_chg_pct:+.2f}%</span>'
+                except Exception:
+                    pass
+                _hdr_eps_ttm = info.get("trailingEps")
+                _hdr_eps_str = f"EPS (TTM): <b>{fmt_price(_hdr_eps_ttm, trade_curr)}</b>" if (_hdr_eps_ttm is not None and not pd.isna(_hdr_eps_ttm) and float(_hdr_eps_ttm) > 0) else ""
+                _hdr_mcap_str = f"Market Cap: <b>{fmt_money(info.get('marketCap'), trade_curr)}</b>" if info.get("marketCap") else ""
+                _hdr_ts_str = pd.Timestamp.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+                _hdr_meta_bits = " &nbsp;|&nbsp; ".join([x for x in [_hdr_mcap_str, _hdr_eps_str, f"Updated: {_hdr_ts_str}"] if x])
+
                 st.markdown(f"""
                 <div style="background-color: #1c2030; border: 1px solid #2a2e39; padding: 20px; border-radius: 10px; margin-bottom: 20px;">
-                    <h2 style="margin: 0; color: #ffffff; font-family: 'Outfit', 'Rubik', sans-serif;">{long_name} ({ticker_input})</h2>
-                    <p style="margin: 5px 0 15px 0; color: #d1d4dc; font-size: 14px; font-family: 'Outfit', 'Rubik', sans-serif;">
-                        <strong style="color: #848e9c;">{tr('sector')}:</strong> {sector} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('industry')}:</strong> {industry} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('employees')}:</strong> {f"{int(employees):,}" if isinstance(employees, (int, float)) else employees}
-                    </p>
-                    {website_btn_html}
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">
+                        <div>
+                            <h2 style="margin: 0; color: #ffffff; font-family: 'Outfit', 'Rubik', sans-serif;">{long_name} ({ticker_input})</h2>
+                            <p style="margin: 6px 0 8px 0; color: #d1d4dc; font-size: 14px; font-family: 'Outfit', 'Rubik', sans-serif;">
+                                <strong style="color: #848e9c;">{tr('sector')}:</strong> {sector} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('industry')}:</strong> {industry} &nbsp;|&nbsp; <strong style="color: #848e9c;">{tr('employees')}:</strong> {f"{int(employees):,}" if isinstance(employees, (int, float)) else employees}
+                            </p>
+                            <div style="color:#94a3b8;font-size:12px;margin-bottom:10px;">{_hdr_meta_bits}</div>
+                            {website_btn_html}
+                        </div>
+                        <div style="text-align:right;background:#131722;border:1px solid #2a2e39;border-radius:10px;padding:10px 16px;min-width:165px;">
+                            <div style="font-size:10px;color:#848e9c;text-transform:uppercase;font-weight:700;letter-spacing:0.6px;">{'מחיר מניה חי' if st.session_state.language == 'he' else 'Current Price'} ({trade_curr})</div>
+                            <div style="font-size:28px;font-weight:800;color:#ffffff;line-height:1.2;margin-top:2px;">{_hdr_price_str}</div>
+                            <div style="margin-top:2px;">{_hdr_chg_html}</div>
+                        </div>
+                    </div>
                 </div>
                 """, unsafe_allow_html=True)
 
@@ -8578,7 +8648,7 @@ if st.session_state.page_selector == "Dashboard":
                         st.info(tr("analyst_targets_unavailable"))
 
                     if peg_ratio:
-                        st.info(tr("peg_ratio_indicator").format(peg_ratio=peg_ratio))
+                        st.info(tr("peg_ratio_indicator").format(peg_ratio=fmt_num(peg_ratio, 2)))
 
                     # --- Analyst Recommendation Trend (Stacked Bar Chart — 4 Months) ---
                     rec_df = None
@@ -9583,23 +9653,21 @@ if st.session_state.page_selector == "Dashboard":
                         divs.index = pd.to_datetime(divs.index).tz_localize(None)
                         div_annual = divs.groupby(divs.index.year).sum()
                         
-                        div_yield_val = info.get('dividendYield')
-                        div_rate_val = info.get('dividendRate')
-                        payout_ratio_val = info.get('payoutRatio')
-                        avg_5y_yield = info.get('fiveYearAvgDividendYield')
-
-                        # Auto-compute any missing dividend metrics directly from history['Dividends'] & price (0ms!)
-                        if (div_rate_val is None or pd.isna(div_rate_val)) and not divs.empty:
+                        # Single-source-of-truth dividend math: Annual TTM Dividends / Current Price & TTM EPS
+                        div_rate_val = None
+                        if not divs.empty:
                             _last_div_dt = divs.index.max()
                             _ttm_divs = divs[divs.index > (_last_div_dt - pd.Timedelta(days=366))]
                             if not _ttm_divs.empty:
                                 div_rate_val = float(_ttm_divs.sum())
-                        if (div_yield_val is None or pd.isna(div_yield_val)) and div_rate_val and current_price and current_price > 0:
-                            div_yield_val = float(div_rate_val) / float(current_price)
-                        if (payout_ratio_val is None or pd.isna(payout_ratio_val)) and div_rate_val:
-                            _t_eps_d = info.get('trailingEps')
-                            if _t_eps_d and not pd.isna(_t_eps_d) and float(_t_eps_d) > 0:
-                                payout_ratio_val = float(div_rate_val) / float(_t_eps_d)
+                        if div_rate_val is None or pd.isna(div_rate_val) or div_rate_val <= 0:
+                            div_rate_val = info.get('dividendRate')
+
+                        div_yield_val = (float(div_rate_val) / float(current_price)) if (div_rate_val and current_price and current_price > 0) else info.get('dividendYield')
+                        _t_eps_d = info.get('trailingEps')
+                        payout_ratio_val = (float(div_rate_val) / float(_t_eps_d)) if (div_rate_val and _t_eps_d and not pd.isna(_t_eps_d) and float(_t_eps_d) > 0) else info.get('payoutRatio')
+
+                        avg_5y_yield = info.get('fiveYearAvgDividendYield')
                         if (avg_5y_yield is None or pd.isna(avg_5y_yield)) and history is not None and not history.empty and 'Close' in history.columns:
                             try:
                                 _h_idx_dt = pd.to_datetime(history.index).tz_localize(None)
@@ -9614,16 +9682,19 @@ if st.session_state.page_selector == "Dashboard":
                             except Exception:
                                 pass
 
-                        dy_str = f"{div_yield_val * 100:.2f}%" if (div_yield_val and not pd.isna(div_yield_val)) else "N/A"
-                        dr_str = f"{cs()}{div_rate_val:.2f}" if (div_rate_val and not pd.isna(div_rate_val)) else "N/A"
-                        pr_str = f"{payout_ratio_val * 100:.2f}%" if (payout_ratio_val and not pd.isna(payout_ratio_val)) else "N/A"
-                        ay_str = f"{avg_5y_yield:.2f}%" if (avg_5y_yield and not pd.isna(avg_5y_yield)) else "N/A"
+                        dy_str = fmt_pct(div_yield_val, 2)
+                        dr_str = fmt_price(div_rate_val, trade_curr)
+                        pr_str = fmt_pct(payout_ratio_val, 2)
+                        ay_str = fmt_pct_already(avg_5y_yield, 2)
                         
                         col_div1, col_div2, col_div3, col_div4 = st.columns(4)
-                        col_div1.metric(get_label("Dividend Yield"), dy_str)
-                        col_div2.metric(get_label("Annual Dividend Rate"), dr_str)
-                        col_div3.metric(get_label("Payout Ratio"), pr_str)
+                        col_div1.metric(get_label("Dividend Yield") + " (TTM)", dy_str)
+                        col_div2.metric(get_label("Annual Dividend Rate") + " (TTM)", dr_str)
+                        col_div3.metric(get_label("Payout Ratio") + " (TTM)", pr_str)
                         col_div4.metric(get_label("5-Year Average Yield"), ay_str)
+                        if div_rate_val and current_price and current_price > 0:
+                            _eps_note = f" | Payout = {dr_str} ÷ EPS (TTM) {fmt_price(_t_eps_d, trade_curr)}" if (_t_eps_d and float(_t_eps_d) > 0) else ""
+                            st.caption(f"📐 Formula: Yield = Annual Dividend ({dr_str}) ÷ Current Price ({fmt_price(current_price, trade_curr)}) = {dy_str}{_eps_note}")
                         
                         st.markdown("---")
                         fig_div = go.Figure()
@@ -9764,16 +9835,27 @@ if st.session_state.page_selector == "Dashboard":
                             shares_str = f"{shares:,}"
                             
                             val = row.get('Value', 0)
-                            val_str = f"${val:,}" if val > 0 else tr("na")
+                            val_str = fmt_money(val, "USD") if (val and float(val) > 0) else tr("na")
                             
-                            details = row.get('Text', '')
-                            details_translated = translate_text(details) if st.session_state.language == "he" else details
+                            details = str(row.get('Text', '') or '')
+                            _dl = details.lower()
+                            if "purchase" in _dl or "buy" in _dl or _dl.startswith("p -"):
+                                tx_type = "🟢 Buy" if st.session_state.language == "en" else "🟢 קנייה"
+                            elif "sale" in _dl or "sell" in _dl or _dl.startswith("s -"):
+                                tx_type = "🔴 Sell" if st.session_state.language == "en" else "🔴 מכירה"
+                            elif "option" in _dl or "exercise" in _dl or "grant" in _dl or "award" in _dl or "conversion" in _dl:
+                                tx_type = "⚪ Exercise / Grant" if st.session_state.language == "en" else "⚪ מימוש / הענקה"
+                            else:
+                                tx_type = "⚪ Other" if st.session_state.language == "en" else "⚪ אחר"
+                            details_translated = translate_text(details) if (st.session_state.language == "he" and details) else details
                             
                             own = row.get('Ownership', 'D')
                             own_translated = tr("direct") if own == 'D' else (tr("indirect") if own == 'I' else own)
                             
+                            _type_col = "סוג עסקה" if st.session_state.language == "he" else "Type"
                             formatted_rows.append({
                                 tr("date_label"): date_str,
+                                _type_col: tx_type,
                                 tr("insider_column"): insider_name,
                                 tr("position_column"): pos_translated,
                                 tr("shares_column"): shares_str,
@@ -9783,7 +9865,7 @@ if st.session_state.page_selector == "Dashboard":
                             })
                         
                         df_formatted = pd.DataFrame(formatted_rows)
-                        st.dataframe(df_formatted, use_container_width=True)
+                        st.dataframe(df_formatted, use_container_width=True, hide_index=True)
                     else:
                         st.info(tr("no_insider_data"))
 
@@ -9805,10 +9887,11 @@ elif st.session_state.page_selector == "Compare":
     st.title(tr("stock_comparison_page"))
     
     primary_ticker = st.session_state.selected_ticker
+    _default_t2 = "AAPL" if primary_ticker.upper() != "AAPL" else "NVDA"
     
     col_input1, col_input2 = st.columns(2)
-    t1 = col_input1.text_input(tr("ticker_input_placeholder") + " 1", primary_ticker).upper().strip()
-    t2 = col_input2.text_input(tr("enter_ticker_compare").format(primary=primary_ticker), "").upper().strip()
+    t1 = col_input1.text_input(tr("ticker_input_placeholder") + " 1", primary_ticker, key="compare_t1").upper().strip()
+    t2 = col_input2.text_input(tr("enter_ticker_compare").format(primary=primary_ticker), _default_t2, key="compare_t2").upper().strip()
     
     if t1 and t2:
         with st.spinner(tr("pulling_data").format(ticker=f"{t1} & {t2}")):
@@ -9848,16 +9931,16 @@ elif st.session_state.page_selector == "Compare":
                 if val is None or pd.isna(val) or val == 'N/A':
                     return 'N/A'
                 if fmt_type == "pct":
-                    return f"{val * 100:.2f}%" if abs(val) <= 1.0 else f"{val:.2f}%"
+                    # All info percentages (ROE, ROA, margins) are strictly fractions (e.g. 1.179 -> 117.90%)
+                    return fmt_pct(val, 2)
                 elif fmt_type == "x":
-                    return f"{val:.2f}x"
+                    return fmt_ratio(val, 2)
+                elif fmt_type == "money":
+                    return fmt_money(val, "USD")
                 elif fmt_type == "currency":
-                    symbol = "$"
-                    if info_dict:
-                        currency = info_dict.get("currency", "USD")
-                        symbol = "₪" if currency in ["ILA", "ILS"] else ("£" if currency in ["GBp", "GBP"] else ("€" if currency == "EUR" else "$"))
-                    return f"{symbol}{val:.2f}"
-                return str(val)
+                    curr_code = _norm_currency_code((info_dict or {}).get("_trade_currency") or (info_dict or {}).get("currency", "USD"))
+                    return fmt_price(val, curr_code)
+                return fmt_num(val, 2)
 
             def add_comparison_row(label_en, val1, val2, fmt_type):
                 v1_str = format_val(val1, fmt_type, info1)
@@ -9876,33 +9959,31 @@ elif st.session_state.page_selector == "Compare":
                 _fx_mc1, _ = get_fx_data(_mc1_curr, "USD")
                 if _fx_mc1 and _fx_mc1 > 0:
                     mc1 = float(mc1) * float(_fx_mc1)
-            mc1 = (mc1 / 1e9) if mc1 else None
             mc2 = info2.get('marketCap')
             _mc2_curr = _norm_currency_code(info2.get("_trade_currency") or info2.get("currency", "USD"))
             if mc2 and _mc2_curr != "USD":
                 _fx_mc2, _ = get_fx_data(_mc2_curr, "USD")
                 if _fx_mc2 and _fx_mc2 > 0:
                     mc2 = float(mc2) * float(_fx_mc2)
-            mc2 = (mc2 / 1e9) if mc2 else None
-            add_comparison_row("Market Cap (Billion USD)", mc1, mc2, "x")
-            
-            add_comparison_row("P/E Ratio", info1.get('trailingPE'), info2.get('trailingPE'), "x")
-            add_comparison_row("P/S Ratio", info1.get('priceToSalesTrailing12Months'), info2.get('priceToSalesTrailing12Months'), "x")
-            add_comparison_row("Price/Book Ratio", info1.get('priceToBook'), info2.get('priceToBook'), "x")
+            add_comparison_row("Market Cap (USD)", mc1, mc2, "money")
+            add_comparison_row("Diluted EPS (TTM)", info1.get('trailingEps'), info2.get('trailingEps'), "currency")
+            add_comparison_row("P/E Ratio (TTM)", info1.get('trailingPE'), info2.get('trailingPE'), "x")
+            add_comparison_row("P/S Ratio (TTM)", info1.get('priceToSalesTrailing12Months'), info2.get('priceToSalesTrailing12Months'), "x")
+            add_comparison_row("Price/Book Ratio (MRQ)", info1.get('priceToBook'), info2.get('priceToBook'), "x")
             add_comparison_row("PEG Ratio", info1.get('pegRatio'), info2.get('pegRatio'), "x")
             
-            add_comparison_row("Current Ratio", info1.get('currentRatio'), info2.get('currentRatio'), "x")
+            add_comparison_row("Current Ratio (MRQ)", info1.get('currentRatio'), info2.get('currentRatio'), "x")
             
             de1 = info1.get('debtToEquity')
             de1 = (de1 / 100.0) if de1 and de1 > 5.0 else de1
             de2 = info2.get('debtToEquity')
             de2 = (de2 / 100.0) if de2 and de2 > 5.0 else de2
-            add_comparison_row("Debt to Equity Ratio", de1, de2, "x")
+            add_comparison_row("Debt to Equity Ratio (MRQ)", de1, de2, "x")
             
-            add_comparison_row("Gross Margin", info1.get('grossMargins'), info2.get('grossMargins'), "pct")
-            add_comparison_row("Operating Margin", info1.get('operatingMargins'), info2.get('operatingMargins'), "pct")
-            add_comparison_row("Return on Equity (ROE)", info1.get('returnOnEquity'), info2.get('returnOnEquity'), "pct")
-            add_comparison_row("Return on Assets (ROA)", info1.get('returnOnAssets'), info2.get('returnOnAssets'), "pct")
+            add_comparison_row("Gross Margin (TTM)", info1.get('grossMargins'), info2.get('grossMargins'), "pct")
+            add_comparison_row("Operating Margin (TTM)", info1.get('operatingMargins'), info2.get('operatingMargins'), "pct")
+            add_comparison_row("Return on Equity (ROE, TTM)", info1.get('returnOnEquity'), info2.get('returnOnEquity'), "pct")
+            add_comparison_row("Return on Assets (ROA, TTM)", info1.get('returnOnAssets'), info2.get('returnOnAssets'), "pct")
             
             st.markdown("---")
             st.table(pd.DataFrame(metrics_data))
