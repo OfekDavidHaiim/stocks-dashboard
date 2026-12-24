@@ -659,7 +659,14 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
             f"https://scanner.tradingview.com/{tv_market}/scan",
             json={
                 "filter": [{"left": "name", "operation": "equal", "right": tv_sym}],
-                "columns": ["name", "earnings_release_next_date", "earnings_per_share_forecast_next_fq"],
+                "columns": [
+                    "name",
+                    "earnings_release_next_date",
+                    "earnings_per_share_forecast_next_fq",
+                    "earnings_release_date",
+                    "earnings_per_share_fq",
+                    "earnings_per_share_forecast_fq",
+                ],
                 "range": [0, 1],
             },
             headers=headers,
@@ -681,6 +688,24 @@ def fetch_earnings_surprise_data(ticker_symbol: str):
                     if nxt_est is not None:
                         try:
                             next_info["eps_estimate"] = float(nxt_est)
+                        except Exception:
+                            pass
+                # Also extract latest reported quarter Actual vs Consensus Estimate from TradingView (100% cloud-proof!)
+                if len(d_vals) >= 6:
+                    last_ts, last_act, last_est = d_vals[3], d_vals[4], d_vals[5]
+                    if last_ts and last_act is not None and last_est is not None:
+                        try:
+                            last_dt = pd.to_datetime(int(last_ts), unit="s", utc=True).tz_localize(None).normalize()
+                            f_act = float(last_act)
+                            f_est = float(last_est)
+                            surp_tv = ((f_act - f_est) / abs(f_est)) * 100.0 if abs(f_est) > 1e-6 else 0.0
+                            rows.append({
+                                "Date": last_dt,
+                                "Quarter": last_dt.to_period("Q").strftime("%Y Q%q"),
+                                "EPS Estimate": f_est,
+                                "Reported EPS": f_act,
+                                "Surprise (%)": float(surp_tv),
+                            })
                         except Exception:
                             pass
     except Exception:

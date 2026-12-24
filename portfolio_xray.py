@@ -365,9 +365,22 @@ def render_portfolio_xray(
         )
         mc_paths = mc_c3.selectbox("מספר תרחישים (Paths)" if is_he else "Monte Carlo Paths", [1000, 2500, 5000], index=1, key="mc_paths")
 
-        # Estimate drift & vol from portfolio history (with sensible institutional guardrails)
+        # Estimate drift & vol from portfolio history (with transparent conservative vs historical drift toggle)
+        mc_mode = st.radio(
+            "הנחת תשואה שנתית (Drift μ):" if is_he else "Annual Return Assumption (Drift μ):",
+            options=["conservative", "historical"],
+            format_func=lambda k: (
+                ("שמרנית (תקרה 14% לשנה — מומלץ)" if is_he else "Conservative (capped at 14%/yr — Recommended)")
+                if k == "conservative"
+                else ("היסטורית 3Y (תקרה 20% לשנה)" if is_he else "3Y Historical Drift (capped at 20%/yr)")
+            ),
+            horizontal=True,
+            key="mc_drift_mode",
+        )
+        mu_cap = 0.14 if mc_mode == "conservative" else 0.20
         valid_h = [p for p in open_positions if p["symbol"] in df_prices_all.columns]
         mu_est, vol_est = 0.10, 0.20
+        raw_mu_hist = None
         if valid_h and not df_prices_all.empty:
             w_s = sum(p["weight"] for p in valid_h)
             h_cols = [p["symbol"] for p in valid_h]
@@ -376,8 +389,9 @@ def render_portfolio_xray(
             p_r = pd.Series(r_hist.values @ w_v)
             if len(p_r) >= 40:
                 raw_mu = float(p_r.mean() * 252.0)
+                raw_mu_hist = raw_mu
                 raw_vol = float(p_r.std() * math.sqrt(252.0))
-                mu_est = min(max(raw_mu, 0.04), 0.22)  # Cap extreme historical drift for realistic forecasts
+                mu_est = min(max(raw_mu, 0.04), mu_cap)
                 vol_est = min(max(raw_vol, 0.08), 0.55)
 
         start_val_disp = total_val_usd * disp_factor
@@ -425,6 +439,13 @@ def render_portfolio_xray(
             paper_bgcolor="#1c2030", plot_bgcolor="#131722", height=420, margin=dict(t=60, b=30, l=65, r=20),
         )
         st.plotly_chart(fig_mc, use_container_width=True)
+        _raw_mu_note = f" (3Y raw historical mean: {raw_mu_hist*100:.1f}%)" if raw_mu_hist is not None else ""
+        _mc_disc = (
+            f"⚠️ **הסתייגות והנחות הסימולציה:** מודל Geometric Brownian Motion המבוסס על תשואה שנתית מונחת **μ = {mu_est*100:.1f}%**{_raw_mu_note} ותנודתיות **σ = {vol_est*100:.1f}%** (מתוך 3 שנות מסחר היסטוריות של התיק). **זוהי סימולציה סטטיסטית על בסיס הנחות בלבד — לא תחזית, לא הבטחת תשואה ולא ייעוץ השקעות.** ביצועי עבר אינם מעידים על העתיד."
+            if is_he
+            else f"⚠️ **Simulation Assumptions & Disclaimer:** Geometric Brownian Motion model using assumed annual return **μ = {mu_est*100:.1f}%**{_raw_mu_note} and volatility **σ = {vol_est*100:.1f}%** (derived from 3Y historical portfolio daily returns). **This is a statistical stress-test based on assumptions — NOT a forecast, guarantee, or financial advice.** Past returns do not predict future results."
+        )
+        st.warning(_mc_disc)
 
     # =========================================================================
     # X-RAY TAB 4: PORTFOLIO INTRINSIC VALUE UPSIDE + MONTHLY DIVIDEND CALENDAR

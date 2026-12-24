@@ -10183,6 +10183,18 @@ elif st.session_state.page_selector == "Compare":
 # ==========================================
 elif st.session_state.page_selector == "Watchlist":
     st.title(tr("my_stock_watchlist"))
+    if IS_CLOUD_MODE:
+        st.caption(
+            "ℹ️ מצב ענן (Browser Session): שינויים ברשימת המעקב נשמרים למשך הסשן הנוכחי בדפדפן ומתאפסים ברענון מלא."
+            if st.session_state.language == "he"
+            else "ℹ️ Cloud Session Mode: Watchlist changes persist for your current browser session and reset on a full page reload."
+        )
+    else:
+        st.caption(
+            "💾 מצב מקומי: רשימות המעקב נשמרות אוטומטית בקובץ watchlists.json."
+            if st.session_state.language == "he"
+            else "💾 Local Mode: Watchlist changes are persisted automatically to watchlists.json."
+        )
 
     # Callback function to handle navigation safely
     def navigate_to_dashboard(target_ticker: str):
@@ -10486,6 +10498,44 @@ elif st.session_state.page_selector == "Portfolio":
         st.session_state.portfolio_dict[st.session_state.active_portfolio] = []
         
     portfolio_data = st.session_state.portfolio_dict[st.session_state.active_portfolio]
+
+    # Clearly flag Demo Portfolio holdings in cloud mode so new visitors never mistake sample holdings for real money
+    _has_demo_holdings = any(str(item.get("id", "")).startswith("demo_") for item in portfolio_data)
+    if IS_CLOUD_MODE and _has_demo_holdings:
+        _demo_msg = (
+            "🧪 **תיק דמו להמחשה (Demo Portfolio):** האחזקות המוצגות כאן (`MSFT`, `NVDA`, `V`) הן דוגמה בלבד ואינן הכסף שלך. ניתן לערוך, למחוק או להוסיף עסקאות חופשי (נשמר למשך הסשן הנוכחי)."
+            if st.session_state.language == "he"
+            else "🧪 **Demo Portfolio — Sample Holdings (Not Your Real Money):** `MSFT`, `NVDA`, and `V` are pre-loaded sample positions for demonstration. Feel free to edit, delete, or add your own holdings (saved for your current browser session)."
+        )
+        st.warning(_demo_msg)
+
+    # Auto-refresh live prices once per session on Portfolio load so Today's Change is never stuck at $0.00!
+    _port_refresh_key = f"_port_live_synced_{st.session_state.active_portfolio}"
+    if portfolio_data and not st.session_state.get(_port_refresh_key):
+        _syms_to_sync = list({str(item.get("symbol", "")).upper().strip() for item in portfolio_data if item.get("symbol")})
+        if _syms_to_sync:
+            _p_http = _get_shared_http_session()
+            def _fetch_port_quote(sym):
+                try:
+                    h, _ = _fetch_direct_yahoo_chart(sym, range_str="5d", http_sess=_p_http)
+                    if h is not None and not h.empty and "Close" in h.columns:
+                        scale = 0.01 if sym.endswith(".TA") else 1.0
+                        c_s = h["Close"].dropna()
+                        cur_p = float(c_s.iloc[-1]) * scale
+                        prev_p = float(c_s.iloc[-2]) * scale if len(c_s) >= 2 else cur_p
+                        return sym, cur_p, prev_p
+                except Exception:
+                    pass
+                return sym, None, None
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(_syms_to_sync))) as _pex:
+                _q_map = {s: (cp, pp) for s, cp, pp in _pex.map(_fetch_port_quote, _syms_to_sync) if cp is not None}
+            for item in portfolio_data:
+                s_u = str(item.get("symbol", "")).upper().strip()
+                if s_u in _q_map:
+                    item["currentPrice"], item["prevClosePrice"] = _q_map[s_u]
+            st.session_state[_port_refresh_key] = pd.Timestamp.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    if st.session_state.get(_port_refresh_key):
+        st.caption(f"🕒 {'מחירים עודכנו לאחרונה:' if st.session_state.language == 'he' else 'Live prices updated:'} {st.session_state[_port_refresh_key]}")
     
     # Sort: open positions first (remaining_qty > 0), then by largest current total value
     def get_portfolio_sort_key(item_stock):
