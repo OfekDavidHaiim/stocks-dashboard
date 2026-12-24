@@ -239,6 +239,105 @@ MOBILE_CSS = """<style>
     .mlx-company-header strong {
         color: #cbd5e1 !important;
     }
+
+    /* ========================================================================
+       STEP 3: MOBILE NAVIGATION (HAMBURGER + OVERLAY) & STICKY SEARCH BAR
+       ======================================================================== */
+    header[data-testid="stHeader"] {
+        background: rgba(19, 23, 34, 0.94) !important;
+        backdrop-filter: blur(8px) !important;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.14) !important;
+        height: 52px !important;
+    }
+    [data-testid="stSidebarCollapsedControl"] button,
+    [data-testid="collapsedControl"] button,
+    button[aria-label*="Expand sidebar" i] {
+        background: rgba(41, 98, 255, 0.22) !important;
+        border: 1px solid rgba(96, 165, 250, 0.48) !important;
+        color: #ffffff !important;
+    }
+    section[data-testid="stSidebar"] {
+        width: min(84vw, 310px) !important;
+        max-width: 86vw !important;
+        box-shadow: 8px 0 32px rgba(0, 0, 0, 0.65) !important;
+    }
+    section[data-testid="stSidebar"] div[data-testid="stRadio"] [role="radiogroup"] {
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 6px !important;
+    }
+    section[data-testid="stSidebar"] div[data-testid="stRadio"] label {
+        width: 100% !important;
+        min-height: 46px !important;
+        padding: 10px 14px !important;
+        font-size: 15.5px !important;
+        background: rgba(19, 23, 34, 0.65) !important;
+        border: 1px solid rgba(148, 163, 184, 0.16) !important;
+    }
+    section[data-testid="stSidebar"] div[data-testid="stRadio"] label:has(input:checked) {
+        background: rgba(41, 98, 255, 0.24) !important;
+        border-color: #2962ff !important;
+        color: #ffffff !important;
+    }
+
+    /* Compact single-line brand header on mobile (reclaims ~80px above the fold) */
+    .mlx-brand-row {
+        gap: 10px !important;
+        margin-bottom: 4px !important;
+    }
+    .mlx-brand-row .mlx-logo-box {
+        width: 34px !important;
+        height: 34px !important;
+        min-width: 34px !important;
+        min-height: 34px !important;
+    }
+    .mlx-brand-row .mlx-logo-box img {
+        width: 34px !important;
+        height: 34px !important;
+    }
+    .mlx-brand-row h1 {
+        font-size: 1.38rem !important;
+        line-height: 1.15 !important;
+    }
+    .mlx-brand-sub {
+        display: none !important;
+    }
+
+    /* Sticky Top Search Bar on Mobile (stays reachable while scrolling; 2 compact rows) */
+    [data-testid="stVerticalBlock"] > div:has(> .st-key-mlx_search_bar),
+    .st-key-mlx_search_bar {
+        position: sticky !important;
+        top: 52px !important;
+        z-index: 85 !important;
+        background: rgba(19, 23, 34, 0.96) !important;
+        backdrop-filter: blur(10px) !important;
+        padding: 6px 0 8px 0 !important;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
+    }
+    .st-key-mlx_search_bar > div[data-testid="stVerticalBlock"] {
+        gap: 6px !important;
+    }
+    .st-key-mlx_search_bar > div > [data-testid="stHorizontalBlock"] {
+        gap: 6px !important;
+    }
+    /* Keep manual Ticker Input + Load button SIDE-BY-SIDE on one compact 44px row on phone! */
+    .st-key-mlx_search_bar [data-testid="stForm"] [data-testid="stHorizontalBlock"] {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        gap: 8px !important;
+    }
+    .st-key-mlx_search_bar [data-testid="stForm"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
+        flex: 1 1 auto !important;
+        width: auto !important;
+        min-width: 0 !important;
+    }
+    .st-key-mlx_search_bar [data-testid="stForm"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
+        flex: 0 0 96px !important;
+        width: 96px !important;
+        min-width: 96px !important;
+    }
 }
 </style>"""
 

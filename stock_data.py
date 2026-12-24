@@ -7806,11 +7806,17 @@ with slot_container(_app_page_slot, slot_container_key("mlx_page", _active_top_k
     # ==========================================
     if st.session_state.page_selector == "Dashboard":
         if _sidebar_icon_src:
+            _pt_full = str(tr("page_title"))
+            if " — " in _pt_full:
+                _pt_main, _pt_sub = _pt_full.split(" — ", 1)
+                _pt_html = f'{_pt_main}<span class="mlx-brand-sub"> — {_pt_sub}</span>'
+            else:
+                _pt_html = _pt_full
             st.markdown(
-                f'<div style="display:flex;align-items:center;gap:14px;margin-bottom:6px;">'
+                f'<div class="mlx-brand-row" style="display:flex;align-items:center;gap:14px;margin-bottom:6px;">'
                 f'<div class="mlx-logo-box" style="width:44px;height:44px;min-width:44px;min-height:44px;">'
                 f'<img src="{_sidebar_icon_src}" alt="Moatlyx" width="44" height="44" style="width:44px;height:44px;object-fit:cover;display:block;" /></div>'
-                f'<h1 style="margin:0;padding:0;font-size:2.1rem;font-weight:800;line-height:1.15;">{tr("page_title")}</h1>'
+                f'<h1 style="margin:0;padding:0;font-size:2.1rem;font-weight:800;line-height:1.15;">{_pt_html}</h1>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
