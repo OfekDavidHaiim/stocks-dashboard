@@ -9,7 +9,7 @@ TRANSLATIONS = {
         "israel": "Israel",
         "ticker_input_placeholder": "Enter Ticker Symbol (e.g., MSFT, AAPL, MELI):",
         "price_market_trend": "📈 Price & Market Trend",
-        "financial_statements": "📊 Financial Statements",
+        "financial_statements": "📈 Financial Statements",
         "financial_health_check": "🩺 Financial Health Check",
         "valuation_consensus": "🎯 Valuation Consensus",
         "time_machine_backtest": "⏪ Time Machine (Backtest)",
@@ -163,7 +163,7 @@ TRANSLATIONS = {
         "target_pe": "Target P/E",
         "target_ps": "Target P/S",
         "target_pfcf": "Target P/FCF",
-        "backtest_results_header": "📊 9-Model Consensus Backtest Results ({years}-Year Horizon)",
+        "backtest_results_header": "📈 9-Model Consensus Backtest Results ({years}-Year Horizon)",
         "backtest_target_intrinsic": "Using the **exact inputs provided above**, the consensus model projected a {years}-year target price of **${avg_target:.2f}** and an Intrinsic Value of **${avg_intrinsic:.2f}** (calculated as the average of 9 distinct valuation models).",
         "show_detailed_table": "🔍 Show Detailed 9-Model Consensus Table",
         "valuation_model_column": "Valuation Model",
@@ -336,7 +336,7 @@ TRANSLATIONS = {
         "divergence_explanation": "How much the stock deviates from its sector benchmark",
         "sector_momentum": "Sector 3M Return",
         "stock_momentum": "Stock 3M Return",
-        "sector_intelligence_section": "📊 Sector Intelligence",
+        "sector_intelligence_section": "📈 Sector Intelligence",
         "sector_no_etf": "Sector ETF not available for this sector.",
         "sector_loading": "Fetching sector benchmark data...",
         "divergence_bullish": "🟢 Bullish Divergence",
@@ -346,7 +346,7 @@ TRANSLATIONS = {
         "sector_radar_title": "Stock Strength Radar vs. Sector",
         "screener": "🏆 Screener",
         "screener_page_title": "🏆 Financial Statements Screener — S&P 500 & NASDAQ",
-        "screener_subtitle": "Ranks the best stocks across all S&P 500 & NASDAQ companies using all 15 Income Statement, Cash Flow & Balance Sheet metrics from 📊 Financial Statements",
+        "screener_subtitle": "Ranks the best stocks across all S&P 500 & NASDAQ companies using all 15 Income Statement, Cash Flow & Balance Sheet metrics from 📈 Financial Statements",
         "screener_scan_btn": "🔍 Run Full Scan — S&P 500 & NASDAQ",
         "screener_rescan_btn": "🔄 Re-Scan S&P 500 & NASDAQ",
         "screener_scanning": "Scanning S&P 500 & NASDAQ Financial Statements...",
@@ -377,7 +377,7 @@ TRANSLATIONS = {
         "screener_all_sectors": "All Sectors",
         "screener_spotlight": "🌟 Top 5 Financial Statements Leaders",
         "screener_leaderboard": "📋 Full Financial Statements Leaderboard",
-        "screener_full_metrics_expander": "📊 Detailed 15-Metric Financial Statements Breakdown (Income Statement, Cash Flow & Balance Sheet)"
+        "screener_full_metrics_expander": "📈 Detailed 15-Metric Financial Statements Breakdown (Income Statement, Cash Flow & Balance Sheet)"
     },
     "he": {
         "navigation": "ניווט",
@@ -389,7 +389,7 @@ TRANSLATIONS = {
         "israel": "ישראל",
         "ticker_input_placeholder": "הכנס סימול מניה (לדוגמה, MSFT, AAPL, MELI):",
         "price_market_trend": "📈 מחיר ומגמת שוק",
-        "financial_statements": "📊 דוחות כספיים",
+        "financial_statements": "📈 דוחות כספיים",
         "financial_health_check": "🩺 בדיקת בריאות פיננסית",
         "valuation_consensus": "🎯 קונצנזוס הערכת שווי",
         "time_machine_backtest": "⏪ מכונת זמן (בדיקת אחור)",
@@ -543,7 +543,7 @@ TRANSLATIONS = {
         "target_pe": "Target P/E (מכפיל רווח יעד)",
         "target_ps": "Target P/S (מכפיל הכנסות יעד)",
         "target_pfcf": "Target P/FCF (מכפיל תזרים יעד)",
-        "backtest_results_header": "📊 תוצאות בדיקת אחור (Backtest) של קונצנזוס 9 מודלים (טווח של {years} שנים)",
+        "backtest_results_header": "📈 תוצאות בדיקת אחור (Backtest) של קונצנזוס 9 מודלים (טווח של {years} שנים)",
         "backtest_target_intrinsic": "באמצעות **הנתונים המדויקים שהוזנו לעיל**, מודל הקונצנזוס צפה מחיר יעד ל-{years} שנים של **${avg_target:.2f}** ושווי פנימי של **${avg_intrinsic:.2f}** (מחושב כממוצע של 9 מודלים שונים של הערכת שווי).",
         "show_detailed_table": "🔍 הצג טבלת פירוט קונצנזוס 9 מודלים",
         "valuation_model_column": "מודל הערכת שווי",
@@ -716,7 +716,7 @@ TRANSLATIONS = {
         "divergence_explanation": "עד כמה המנייה סוטה מהמדד הסקטוריאלי שלה",
         "sector_momentum": "תשואת הסקטור ל-3 חודשים",
         "stock_momentum": "תשואת המנייה ל-3 חודשים",
-        "sector_intelligence_section": "📊 מודיעין סקטור",
+        "sector_intelligence_section": "📈 מודיעין סקטור",
         "sector_no_etf": "ה-ETF של הסקטור אינו זמין עבור סקטור זה.",
         "sector_loading": "טוען נתוני מדד סקטוריאלי...",
         "divergence_bullish": "🟢 סטייה עולה",
@@ -726,7 +726,7 @@ TRANSLATIONS = {
         "sector_radar_title": "מכ\"ם עוצמת מנייה מול סקטור",
         "screener": "🏆 מסנן",
         "screener_page_title": "🏆 סורק הדוחות הפיננסיים — S&P 500 & NASDAQ",
-        "screener_subtitle": "דירוג המניות המובילות מתוך כל מניות ה-S&P 500 והנאסד\"ק על בסיס כל 15 המדדים של 📊 Financial Statements (דוח רווח והפסד, תזרים מזומנים ומאזן)",
+        "screener_subtitle": "דירוג המניות המובילות מתוך כל מניות ה-S&P 500 והנאסד\"ק על בסיס כל 15 המדדים של 📈 Financial Statements (דוח רווח והפסד, תזרים מזומנים ומאזן)",
         "screener_scan_btn": "🔍 הרץ סריקה מלאה — S&P 500 & NASDAQ",
         "screener_rescan_btn": "🔄 סרוק מחדש (S&P 500 & NASDAQ)",
         "screener_scanning": "סורק דוחות פיננסיים של מניות S&P 500 ו-NASDAQ...",
@@ -757,6 +757,6 @@ TRANSLATIONS = {
         "screener_all_sectors": "כל הסקטורים",
         "screener_spotlight": "🌟 5 המניות המובילות בדוחות הפיננסיים",
         "screener_leaderboard": "📋 טבלת דירוג מלאה (כל 15 מדדי הדוחות הפיננסיים)",
-        "screener_full_metrics_expander": "📊 פירוט מלא של כל 15 מדדי הדוחות הפיננסיים (דוח רווח והפסד, תזרים מזומנים ומאזן)"
+        "screener_full_metrics_expander": "📈 פירוט מלא של כל 15 מדדי הדוחות הפיננסיים (דוח רווח והפסד, תזרים מזומנים ומאזן)"
     }
 }

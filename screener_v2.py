@@ -5,6 +5,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from metrics_registry import METRICS, compute_margin_of_safety
 from freshness import DatasetFreshness, parse_as_of
+from sanity import sanity as _sanity_check, format_capped_mos
 
 
 def _sfloat(val):
@@ -32,14 +33,14 @@ def _estimate_screener_fair_value(row: dict):
     """
     price = _sfloat(row.get("current_price"))
     if not price or price <= 0:
-        return None, None
+        return None, None, None, None
 
     sh = _sfloat(row.get("shares_outstanding"))
     mcap = _sfloat(row.get("market_cap"))
     if (not sh or sh <= 0) and mcap and mcap > 0:
         sh = mcap / price
     if not sh or sh <= 0:
-        return None, None
+        return None, None, None, None
 
     rev = _sfloat(row.get("total_revenue")) or 0.0
     ni = _sfloat(row.get("net_income")) or 0.0
@@ -113,7 +114,7 @@ def _estimate_screener_fair_value(row: dict):
         vals.append(rev_ps * fair_ps)
 
     if len(vals) < 2:
-        return None, None
+        return None, None, None, None
 
     # Use trimmed average to avoid single-model distortion
     vals_sorted = sorted(vals)
@@ -122,12 +123,17 @@ def _estimate_screener_fair_value(row: dict):
     else:
         fair_v = sum(vals_sorted) / len(vals_sorted)
 
+    # Central sanity gate: reject absurd fair-value-to-price multiples (e.g. SNDK $2,621 vs $89.70 = 29x!)
+    fv_ratio = fair_v / price if price > 0 else None
+    fv_ratio_ok, _fv_reason = _sanity_check("fair_value_to_price_ratio", fv_ratio, context=str(row.get("ticker", "")))
+    if fv_ratio_ok is None:
+        return None, None, None, "suspect"
+
     mos_raw = compute_margin_of_safety(fair_v, price)
     if mos_raw is None:
-        return None, None
-    # Keep wide range without distorting extreme outliers in scatter plots; same canonical (IV - Price)/IV formula!
-    mos = min(max(mos_raw, -300.0), 90.0)
-    return round(fair_v, 2), round(mos, 1)
+        return None, None, None, None
+    mos_clamped, mos_disp = format_capped_mos(mos_raw, cap_low=-300.0, cap_high=90.0)
+    return round(fair_v, 2), mos_clamped, mos_disp, None
 
 
 def enrich_screener_universe(cache: dict) -> list:
@@ -154,17 +160,26 @@ def enrich_screener_universe(cache: dict) -> list:
 
     enriched = []
     for r in stock_map.values():
-        fv, mos = _estimate_screener_fair_value(r)
+        tkr_s = str(r.get("ticker", ""))
+        fv, mos, mos_disp, fv_flag = _estimate_screener_fair_value(r)
         r["est_fair_value"] = fv
+        r["fair_value_suspect"] = (fv_flag == "suspect")
         r["margin_of_safety"] = mos
-        rg = _sfloat(r.get("revenue_growth")) or 0.0
-        fm = _sfloat(r.get("fcf_margin")) or 0.0
-        r["rule_of_40"] = round(rg + fm, 1)
+        r["margin_of_safety_display"] = mos_disp or ("N/A (suspect data)" if fv_flag == "suspect" else "N/A")
 
-        # Estimate P/E and ROIC % directly from financial statements
+        # Sanity-filter revenue growth before displaying or feeding Rule of 40
+        rg_ok, _ = _sanity_check("revenue_growth_pct", _sfloat(r.get("revenue_growth")), context=tkr_s)
+        r["revenue_growth_clean"] = rg_ok
+        rg = rg_ok if rg_ok is not None else 0.0
+        fm = _sfloat(r.get("fcf_margin")) or 0.0
+        r["rule_of_40"] = round(rg + fm, 1) if rg_ok is not None else None
+
+        # Estimate P/E (sanity-checked against pe_ratio bounds — flags SNDK 1.1x!) and ROIC %
         pr = _sfloat(r.get("current_price"))
         eps = _sfloat(r.get("diluted_eps"))
-        r["est_pe"] = round(pr / eps, 1) if (pr and pr > 0 and eps and eps > 0 and (pr / eps) <= 250) else None
+        raw_pe = (pr / eps) if (pr and pr > 0 and eps and eps > 0) else None
+        pe_ok, _ = _sanity_check("pe_ratio", raw_pe, context=tkr_s)
+        r["est_pe"] = round(pe_ok, 1) if pe_ok is not None else None
         op_i = _sfloat(r.get("operating_income"))
         tot_a = _sfloat(r.get("total_assets"))
         tot_l = _sfloat(r.get("total_liabilities"))
@@ -285,8 +300,8 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
             cval = _sfloat(s.get(chosen_metric))
             if cval is None:
                 cval = 50.0 if chosen_metric == "composite_score" else 0.0
-            mos_s = f"{s['margin_of_safety']:+.1f}%" if s.get("margin_of_safety") is not None else "N/A"
-            fv_s = f"${s['est_fair_value']:,.2f}" if s.get("est_fair_value") is not None else "N/A"
+            mos_s = s.get("margin_of_safety_display", "N/A")
+            fv_s = f"${s['est_fair_value']:,.2f}" if s.get("est_fair_value") is not None else ("N/A (suspect)" if s.get("fair_value_suspect") else "N/A")
             pr_s = f"${s.get('current_price', 0):,.2f}"
             mcap_s = f"${mcap/1e12:.2f}T" if mcap >= 1e12 else f"${mcap/1e9:.1f}B"
 
@@ -468,7 +483,8 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
                         f"<b>{r['ticker']} — {r.get('name', '')}</b><br>"
                         f"Quality Score: {r['composite_score']:.1f}/100<br>"
                         f"Price: ${r.get('current_price',0):,.2f} | Fair Value: ${r.get('est_fair_value',0):,.2f}<br>"
-                        f"Margin of Safety: {r['margin_of_safety']:+.1f}% | Rule of 40: {r['rule_of_40']:.1f}%"
+                        + f"Margin of Safety: {r.get('margin_of_safety_display', 'N/A')} | Rule of 40: "
+                        + (f"{r['rule_of_40']:.1f}%" if r.get("rule_of_40") is not None else "N/A")
                         for r in scat_rows
                     ],
                     hovertemplate="%{customdata}<extra></extra>",
@@ -500,9 +516,9 @@ def render_screener_v2_hub(cache: dict, lang: str = "en"):
                     "Quality (FY)": round(r["composite_score"], 1) if (r.get("composite_score") or 0) > 0.01 else "N/A",
                     _price_col_lbl: _fmt_p(r.get("current_price"), r.get("currency", "USD")),
                     "P/E (FY)": f"{r['est_pe']:.1f}x" if r.get("est_pe") is not None else "N/A",
-                    "Est. Fair Value": _fmt_p(r.get("est_fair_value"), "USD"),
-                    "Margin of Safety": f"{r['margin_of_safety']:+.1f}%" if r.get("margin_of_safety") is not None else "N/A",
-                    "Rev Growth (YoY)": f"{r['revenue_growth']:+.1f}%" if r.get("revenue_growth") is not None else "N/A",
+                    "Est. Fair Value": _fmt_p(r.get("est_fair_value"), "USD") if r.get("est_fair_value") is not None else ("N/A (suspect)" if r.get("fair_value_suspect") else "N/A"),
+                    "Margin of Safety": r.get("margin_of_safety_display", "N/A"),
+                    "Rev Growth (YoY)": f"{r['revenue_growth_clean']:+.1f}%" if r.get("revenue_growth_clean") is not None else ("N/A*" if r.get("revenue_growth") is not None else "N/A"),
                     "Gross Margin (FY)": f"{r['gross_margin']:.1f}%" if r.get("gross_margin") is not None else "N/A",
                     "FCF Margin (FY)": f"{r['fcf_margin']:.1f}%" if r.get("fcf_margin") is not None else "N/A",
                     "Rule of 40 (FY)": f"{r['rule_of_40']:.1f}%" if r.get("rule_of_40") is not None else "N/A",

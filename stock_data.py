@@ -73,6 +73,11 @@ from freshness import (
     fetch_live_spot_prices_batch,
 )
 from empty_state import render_empty_state, render_error_state
+from sanity import (
+    sanity as _sanity_check,
+    infer_growth_metric_for_column as _infer_sanity_metric,
+    filter_series_sanity as _filter_series_sanity,
+)
 from transitions import (
     view_key,
     inject_transition_css,
@@ -5273,10 +5278,16 @@ def create_combo_chart(df: pd.DataFrame, column_name: str, title: str, color: st
 
     diff = chart_df[column_name].diff()
     abs_previous = chart_df[column_name].shift(1).abs()
-    chart_df['Change (%)'] = (diff / abs_previous) * 100
+    raw_chg = (diff / abs_previous) * 100
+    _san_metric = _infer_sanity_metric(column_name)
+    chart_df['Change (%)'], _n_san_filt = _filter_series_sanity(raw_chg, _san_metric, context=column_name)
 
     x_cats = [str(idx) for idx in chart_df.index]
-    pct_texts = [f"{v:.2f}%" if pd.notna(v) else "" for v in chart_df['Change (%)']]
+    pct_texts = [f"{v:.2f}%" if pd.notna(v) else ("N/A*" if pd.notna(r) else "") for v, r in zip(chart_df['Change (%)'], raw_chg)]
+    _chart_title = (
+        f"{title} <span style='font-size:11px;color:#fbbf24;'>({_n_san_filt} suspect outlier(s) filtered)</span>"
+        if _n_san_filt > 0 else title
+    )
 
     fig = go.Figure()
 
@@ -5301,7 +5312,7 @@ def create_combo_chart(df: pd.DataFrame, column_name: str, title: str, color: st
     ))
 
     fig.update_layout(
-        title=title,
+        title=_chart_title,
         xaxis=dict(title=x_label, type='category', categoryorder='array', categoryarray=x_cats),
         yaxis=dict(title=y_title, side='left'),
         yaxis2=dict(title=change_label, overlaying='y', side='right', showgrid=False),
@@ -8784,9 +8795,19 @@ with _app_page_slot.container():
 
                                 historical_shares = df_fin[share_col].dropna()
                                 if len(historical_shares) > 1:
-                                    latest_shares = historical_shares.iloc[-1]
-                                    oldest_shares = historical_shares.iloc[0]
-                                    if latest_shares < oldest_shares:
+                                    latest_shares = float(historical_shares.iloc[-1])
+                                    oldest_shares = float(historical_shares.iloc[0])
+                                    _step_pcts = (historical_shares.pct_change().dropna() * 100.0)
+                                    _, _sh_step_filt = _filter_series_sanity(_step_pcts, "shares_change_pct", context=f"{ticker_input}:shares")
+                                    _cum_pct = ((latest_shares - oldest_shares) / oldest_shares * 100.0) if oldest_shares > 0 else None
+                                    _cum_ok, _cum_reason = _sanity_check("shares_total_change_pct", _cum_pct, context=f"{ticker_input}:shares_cum")
+                                    if _sh_step_filt > 0 or _cum_ok is None:
+                                        st.info(
+                                            "ℹ️ נתוני כמות המניות ההיסטוריים כוללים קפיצת יחידות/פיצול/ADR חשודה — התראת דילול/רכישה עצמית מצטברת סוננה (N/A — suspected data error)."
+                                            if st.session_state.language == "he"
+                                            else "ℹ️ Share count history contains a suspected unit/split/ADR-scale anomaly — cumulative buyback/dilution alert suppressed (N/A — suspected data error)."
+                                        )
+                                    elif latest_shares < oldest_shares:
                                         st.success(
                                             tr("buyback_alert").format(pct=((oldest_shares - latest_shares) / oldest_shares) * 100))
                                     elif latest_shares > oldest_shares:
@@ -10256,8 +10277,10 @@ with _app_page_slot.container():
                                     opacity=0.85
                                 ))
                         
+                                _div_filt_cnt = 0
                                 if len(div_annual) >= 2:
-                                    div_growth = div_annual.pct_change() * 100
+                                    div_growth_raw = div_annual.pct_change() * 100
+                                    div_growth, _div_filt_cnt = _filter_series_sanity(div_growth_raw, "dividend_yoy_pct", context=f"{ticker_input}:div_yoy")
                                     fig_div.add_trace(go.Scatter(
                                         x=div_growth.index,
                                         y=div_growth.values,
@@ -10267,8 +10290,9 @@ with _app_page_slot.container():
                                         mode='lines+markers'
                                     ))
                         
+                                _div_title_extra = f" ({_div_filt_cnt} split/outlier YoY filtered)" if _div_filt_cnt > 0 else ""
                                 fig_div.update_layout(
-                                    title=f"<b>{ticker_input} - {get_label('Annual Dividend History & Growth')}</b>",
+                                    title=f"<b>{ticker_input} - {get_label('Annual Dividend History & Growth')}{_div_title_extra}</b>",
                                     xaxis_title=tr("year"),
                                     yaxis_title=get_label("Dividends Paid (USD)"),
                                     yaxis2=dict(
@@ -11700,10 +11724,15 @@ with _app_page_slot.container():
         render_screener_v2_hub(cache, lang=st.session_state.language)
         st.markdown("---")
 
-        # ── Shared formatting helpers ──────────────────────────────────────────────
-        def _cell(val, suffix="%", good_above=0, invert=False, show_plus=True):
-            if val is None:
+        # ── Shared formatting helpers (routed through sanity.py — Stage 4 P0-2) ──
+        def _cell(val, suffix="%", good_above=0, invert=False, show_plus=True, metric=None, ctx=""):
+            if val is None or pd.isna(val):
                 return '<span style="color:#4a5568;">—</span>'
+            if metric:
+                ok_v, reason = _sanity_check(metric, val, context=ctx)
+                if ok_v is None:
+                    return f'<span style="color:#fbbf24;font-weight:700;white-space:nowrap;" title="N/A — {reason}">N/A*</span>'
+                val = ok_v
             if invert:
                 is_good = val <= good_above
             else:
@@ -11863,12 +11892,12 @@ with _app_page_slot.container():
                 cols[1].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;font-weight:700;color:#fff;font-size:13px;white-space:nowrap;">{ticker}</div>', unsafe_allow_html=True)
                 cols[2].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;color:#848e9c;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{name}</div>', unsafe_allow_html=True)
                 cols[3].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;">{_score_badge(score)}</div>', unsafe_allow_html=True)
-                cols[4].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("revenue_growth"), good_above=5)}</div>', unsafe_allow_html=True)
-                cols[5].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("earnings_growth"), good_above=5)}</div>', unsafe_allow_html=True)
+                cols[4].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("revenue_growth"), good_above=5, metric="revenue_growth_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
+                cols[5].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("earnings_growth"), good_above=5, metric="earnings_growth_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
                 cols[6].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("gross_margin"), good_above=35, show_plus=False)}</div>', unsafe_allow_html=True)
                 cols[7].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("net_margin"), good_above=10, show_plus=False)}</div>', unsafe_allow_html=True)
                 cols[8].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("cost_to_revenue_pct"), good_above=60, invert=True, show_plus=False)}</div>', unsafe_allow_html=True)
-                cols[9].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("share_change_pct"), good_above=0.5, invert=True)}</div>', unsafe_allow_html=True)
+                cols[9].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("share_change_pct"), good_above=0.5, invert=True, metric="shares_change_pct", ctx=ticker)}</div>', unsafe_allow_html=True)
                 cols[10].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("fcf_margin"), good_above=10, show_plus=False)}</div>', unsafe_allow_html=True)
                 cols[11].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("cash_to_debt"), suffix="x", good_above=0.8, show_plus=False)}</div>', unsafe_allow_html=True)
                 cols[12].markdown(f'<div style="background:{row_bg};padding:8px 4px;border-radius:4px;text-align:center;font-size:12px;">{_cell(stock.get("debt_ratio"), good_above=35, invert=True, show_plus=False)}</div>', unsafe_allow_html=True)
@@ -11911,16 +11940,16 @@ with _app_page_slot.container():
                     t_sym = st_row.get("ticker", "")
                     _st_curr = st_row.get("fin_currency") or st_row.get("currency") or "USD"
                     inc_s = st_row.get("income_score", st_row.get("composite_score", 0))
-                    rev_s = f"{_fmt_b(st_row.get('total_revenue'), _st_curr)} ({_cell(st_row.get('revenue_growth'), good_above=5)})"
-                    gp_s  = f"{_fmt_b(st_row.get('gross_profit'), _st_curr)} ({_cell(st_row.get('gross_profit_growth'), good_above=5)})"
-                    ni_s  = f"{_fmt_b(st_row.get('operating_income'), _st_curr)} / {_fmt_b(st_row.get('net_income'), _st_curr)} ({_cell(st_row.get('earnings_growth'), good_above=5)})"
+                    rev_s = f"{_fmt_b(st_row.get('total_revenue'), _st_curr)} ({_cell(st_row.get('revenue_growth'), good_above=5, metric='revenue_growth_pct', ctx=t_sym)})"
+                    gp_s  = f"{_fmt_b(st_row.get('gross_profit'), _st_curr)} ({_cell(st_row.get('gross_profit_growth'), good_above=5, metric='revenue_growth_pct', ctx=t_sym)})"
+                    ni_s  = f"{_fmt_b(st_row.get('operating_income'), _st_curr)} / {_fmt_b(st_row.get('net_income'), _st_curr)} ({_cell(st_row.get('earnings_growth'), good_above=5, metric='earnings_growth_pct', ctx=t_sym)})"
                     cr_s  = f"{_fmt_b(st_row.get('cost_of_revenue'), _st_curr)} ({_cell(st_row.get('cost_to_revenue_pct'), good_above=60, invert=True, show_plus=False)})"
                     gm_s  = _cell(st_row.get("gross_margin"), good_above=35, show_plus=False)
                     pm_s  = f"{_cell(st_row.get('operating_margin'), good_above=12, show_plus=False)} / {_cell(st_row.get('net_margin'), good_above=10, show_plus=False)}"
                     eps_v = st_row.get("diluted_eps")
                     eps_str = fmt_price(eps_v, _st_curr) if (eps_v is not None and not pd.isna(eps_v) and eps_v > 0) else (f"{fmt_num(eps_v, 2)}" if (eps_v is not None and not pd.isna(eps_v)) else "N/A")
-                    eps_s = f"{eps_str} ({_cell(st_row.get('eps_growth'), good_above=5)})"
-                    sh_s  = f"{_fmt_sh(st_row.get('shares_outstanding'))} ({_cell(st_row.get('share_change_pct'), good_above=0.5, invert=True)})"
+                    eps_s = f"{eps_str} ({_cell(st_row.get('eps_growth'), good_above=5, metric='eps_yoy_pct', ctx=t_sym)})"
+                    sh_s  = f"{_fmt_sh(st_row.get('shares_outstanding'))} ({_cell(st_row.get('share_change_pct'), good_above=0.5, invert=True, metric='shares_change_pct', ctx=t_sym)})"
                     r_bg  = "#1c2030" if idx_s % 2 == 0 else "#161b2d"
                     inc_html += f"""<tr style="background:{r_bg};border-bottom:1px solid #2a2e3960;">
                     <td style="padding:7px 8px;font-weight:700;color:#fff;">#{idx_s} {t_sym}</td>
@@ -11955,8 +11984,8 @@ with _app_page_slot.container():
                     _st_curr = st_row.get("fin_currency") or st_row.get("currency") or "USD"
                     cf_s  = st_row.get("cashflow_score", st_row.get("composite_score", 0))
                     bs_s  = st_row.get("balance_sheet_score", st_row.get("composite_score", 0))
-                    fcf_cell = f"{_fmt_b(st_row.get('free_cash_flow'), _st_curr)} ({_cell(st_row.get('fcf_margin'), good_above=10, show_plus=False)} | {_cell(st_row.get('fcf_growth'), good_above=5)})"
-                    ocf_cell = f"{_fmt_b(st_row.get('operating_cash_flow'), _st_curr)} ({_cell(st_row.get('ocf_margin'), good_above=12, show_plus=False)} | {_cell(st_row.get('ocf_growth'), good_above=5)})"
+                    fcf_cell = f"{_fmt_b(st_row.get('free_cash_flow'), _st_curr)} ({_cell(st_row.get('fcf_margin'), good_above=10, show_plus=False)} | {_cell(st_row.get('fcf_growth'), good_above=5, metric='fcf_growth_pct', ctx=t_sym)})"
+                    ocf_cell = f"{_fmt_b(st_row.get('operating_cash_flow'), _st_curr)} ({_cell(st_row.get('ocf_margin'), good_above=12, show_plus=False)} | {_cell(st_row.get('ocf_growth'), good_above=5, metric='ocf_growth_pct', ctx=t_sym)})"
                     ast_cell = f"{_fmt_b(st_row.get('total_assets'), _st_curr)} ({_cell(st_row.get('roa'), good_above=8, show_plus=False)} / {_cell(st_row.get('roe'), good_above=15, show_plus=False)})"
                     lib_cell = f"{_fmt_b(st_row.get('total_liabilities'), _st_curr)} ({_cell(st_row.get('balance_ratio'), suffix='x', good_above=1.5, show_plus=False)})"
                     dbt_cell = f"{_fmt_b(st_row.get('total_debt'), _st_curr)} ({_fmt_b(st_row.get('net_debt'), _st_curr)})"
