@@ -9,6 +9,7 @@ logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 logging.getLogger("urllib3").setLevel(logging.CRITICAL)
 
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -16,6 +17,7 @@ import plotly.graph_objects as go
 import urllib.parse
 import requests
 import os
+import re
 import json
 import concurrent.futures
 
@@ -515,6 +517,68 @@ if 'selected_ticker' not in st.session_state:
 
 if 'page_selector' not in st.session_state:
     st.session_state.page_selector = "Dashboard"
+
+if '_saved_dash_tab' not in st.session_state:
+    st.session_state._saved_dash_tab = "tab1"
+
+# --- URL Query Params Routing (?page=Dashboard&ticker=TSLA&section=tab4) ---
+_PAGE_PARAM_MAP = {
+    "market pulse": "Market Pulse",
+    "market_pulse": "Market Pulse",
+    "pulse": "Market Pulse",
+    "dashboard": "Dashboard",
+    "dash": "Dashboard",
+    "compare": "Compare",
+    "compare stocks": "Compare",
+    "watchlist": "Watchlist",
+    "portfolio": "Portfolio",
+    "portfolio tracker": "Portfolio",
+    "screener": "Screener",
+}
+_SECTION_PARAM_MAP = {
+    "tab1": "tab1", "price": "tab1",
+    "tab2": "tab2", "financials": "tab2", "statements": "tab2",
+    "tab3": "tab3", "health": "tab3", "forensic": "tab3",
+    "tab4": "tab4", "valuation": "tab4", "valuations": "tab4",
+    "tab5": "tab5", "timemachine": "tab5", "time_machine": "tab5",
+    "tab6": "tab6", "news": "tab6", "sentiment": "tab6",
+    "tab7": "tab7", "dividends": "tab7",
+    "tab8": "tab8", "insider": "tab8", "ownership": "tab8",
+    "tab9": "tab9", "projections": "tab9",
+}
+
+def _sync_query_params():
+    """Keep browser URL query params synced with active view, ticker, and Dashboard section."""
+    try:
+        desired = {
+            "page": str(st.session_state.get("page_selector", "Dashboard")),
+            "ticker": str(st.session_state.get("selected_ticker", "MSFT")),
+        }
+        if desired["page"] == "Dashboard":
+            desired["section"] = str(st.session_state.get("_saved_dash_tab", "tab1"))
+        for _qk, _qv in desired.items():
+            if st.query_params.get(_qk) != _qv:
+                st.query_params[_qk] = _qv
+        if desired["page"] != "Dashboard" and "section" in st.query_params:
+            del st.query_params["section"]
+    except Exception:
+        pass
+
+if "_qp_initialized" not in st.session_state:
+    try:
+        _qp_page = str(st.query_params.get("page", "") or "").strip().lower()
+        if _qp_page in _PAGE_PARAM_MAP:
+            st.session_state.page_selector = _PAGE_PARAM_MAP[_qp_page]
+        _qp_ticker = str(st.query_params.get("ticker", "") or "").strip().upper()
+        if _qp_ticker and re.match(r"^[A-Z0-9.\-\^]{1,12}$", _qp_ticker):
+            st.session_state.selected_ticker = _qp_ticker
+        _qp_sec = str(st.query_params.get("section", "") or "").strip().lower()
+        if _qp_sec in _SECTION_PARAM_MAP:
+            st.session_state._saved_dash_tab = _SECTION_PARAM_MAP[_qp_sec]
+            st.session_state.dashboard_active_tab = _SECTION_PARAM_MAP[_qp_sec]
+    except Exception:
+        pass
+    st.session_state._qp_initialized = True
 
 # --- Language / Country selection ---
 if "country" not in st.session_state:
@@ -3980,6 +4044,86 @@ def _load_screener_meta_lookup() -> dict:
     return {}
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _get_ticker_autocomplete_options():
+    """Build instant company-name + ticker autocomplete options from the 715+ stock cache (0ms)."""
+    meta = dict(_load_screener_meta_lookup())
+    # Ensure popular global ADRs & Israeli majors are also searchable by name
+    _extra_popular = {
+        "TSM": ("Taiwan Semiconductor Manufacturing Co.", 1_000_000_000_000),
+        "BABA": ("Alibaba Group Holding Ltd.", 250_000_000_000),
+        "PDD": ("PDD Holdings Inc. (Temu / Pinduoduo)", 180_000_000_000),
+        "SPOT": ("Spotify Technology S.A.", 120_000_000_000),
+        "MELI": ("MercadoLibre, Inc.", 110_000_000_000),
+        "ASML": ("ASML Holding N.V.", 320_000_000_000),
+        "NVO": ("Novo Nordisk A/S", 350_000_000_000),
+        "SOFI": ("SoFi Technologies, Inc.", 16_000_000_000),
+        "SHAK": ("Shake Shack Inc.", 5_000_000_000),
+        "CELH": ("Celsius Holdings, Inc.", 8_000_000_000),
+        "CHKP": ("Check Point Software Technologies", 23_000_000_000),
+        "NICE.TA": ("NICE Ltd. (Tel Aviv)", 10_000_000_000),
+        "TEVA.TA": ("Teva Pharmaceutical (Tel Aviv)", 20_000_000_000),
+    }
+    for _t, (_nm, _mc) in _extra_popular.items():
+        if _t not in meta:
+            meta[_t] = {"name": _nm, "sector": "", "market_cap": _mc}
+
+    def _mc_key(item):
+        mc = item[1].get("market_cap")
+        try:
+            return float(mc) if mc is not None and not pd.isna(mc) else 0.0
+        except Exception:
+            return 0.0
+
+    sorted_items = sorted(meta.items(), key=_mc_key, reverse=True)
+    options = []
+    label_to_ticker = {}
+    for tkr, info_d in sorted_items:
+        nm = str(info_d.get("name") or "").strip()
+        lbl = f"{tkr} — {nm}" if nm and nm.upper() != tkr else tkr
+        options.append(lbl)
+        label_to_ticker[lbl] = tkr
+    return options, label_to_ticker
+
+
+def _render_dashboard_skeleton_html(ticker_label: str) -> str:
+    """Render an animated dark shimmer skeleton while a new ticker loads (prevents mixed-ticker views)."""
+    safe_t = str(ticker_label or "").replace("<", "").replace(">", "").upper()
+    return f"""
+    <style>
+    @keyframes moatlyxPulse {{
+        0% {{ opacity: 0.45; }}
+        50% {{ opacity: 0.85; }}
+        100% {{ opacity: 0.45; }}
+    }}
+    .mlx-skel-box {{
+        background: linear-gradient(90deg, #1a1f2e 25%, #242b3d 50%, #1a1f2e 75%);
+        border: 1px solid rgba(148, 163, 184, 0.12);
+        border-radius: 12px;
+        animation: moatlyxPulse 1.3s ease-in-out infinite;
+    }}
+    </style>
+    <div style="padding: 8px 0 18px 0;">
+        <div style="display:flex; align-items:center; gap:12px; padding:14px 18px; border-radius:12px;
+                    background:rgba(41,98,255,0.10); border:1px solid rgba(41,98,255,0.32); margin-bottom:16px;">
+            <span style="font-size:1.25rem;">⏳</span>
+            <div style="font-size:0.95rem; font-weight:600; color:#e2e8f0;">
+                Loading <span style="color:#60a5fa; font-weight:800;">{safe_t}</span> — fetching live price, 10Y financials &amp; 9 valuation models...
+            </div>
+        </div>
+        <div class="mlx-skel-box" style="height: 118px; margin-bottom: 14px;"></div>
+        <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px; margin-bottom:14px;">
+            <div class="mlx-skel-box" style="height: 82px;"></div>
+            <div class="mlx-skel-box" style="height: 82px;"></div>
+            <div class="mlx-skel-box" style="height: 82px;"></div>
+            <div class="mlx-skel-box" style="height: 82px;"></div>
+        </div>
+        <div class="mlx-skel-box" style="height: 44px; margin-bottom: 14px;"></div>
+        <div class="mlx-skel-box" style="height: 320px;"></div>
+    </div>
+    """
+
+
 def _fetch_tradingview_profile(ticker_symbol: str) -> dict:
     """
     Ultra-fast (~0.3s), crumb-free company profile fetcher via TradingView Scanner API.
@@ -7283,6 +7427,33 @@ st.sidebar.markdown(
     unsafe_allow_html=True,
 )
 
+# Sync URL query params and scroll to top on view switch
+_sync_query_params()
+_curr_view_page = st.session_state.page_selector
+_prev_view_page = st.session_state.get("_last_rendered_page")
+if _prev_view_page is not None and _prev_view_page != _curr_view_page:
+    components.html(
+        """
+        <script>
+        (function() {
+            function _scrollTop() {
+                try {
+                    window.parent.scrollTo({top: 0, behavior: 'instant'});
+                    ['section.main', '[data-testid="stAppViewContainer"]', '[data-testid="stMain"]', '.stMainBlockContainer'].forEach(function(sel) {
+                        var el = window.parent.document.querySelector(sel);
+                        if (el) el.scrollTop = 0;
+                    });
+                } catch (e) {}
+            }
+            _scrollTop();
+            setTimeout(_scrollTop, 80);
+        })();
+        </script>
+        """,
+        height=0,
+    )
+st.session_state._last_rendered_page = _curr_view_page
+
 # Render top ticker tape
 render_ticker_tape()
 
@@ -7304,36 +7475,77 @@ if st.session_state.page_selector == "Dashboard":
     else:
         st.title(tr("page_title"))
 
-    with st.form("ticker_search_form", clear_on_submit=False):
-        _tf_c1, _tf_c2 = st.columns([4, 1.3])
-        _typed_ticker = _tf_c1.text_input(
-            tr("ticker_input_placeholder"),
-            value=st.session_state.selected_ticker,
+    # --- Ticker Autocomplete by Company Name (715+ stocks) + Free-Text Fallback ---
+    _ac_options, _ac_map = _get_ticker_autocomplete_options()
+    _pending_quick_t = st.session_state.pop("_pending_quick_ticker", None)
+
+    def _on_quick_search_pick():
+        _sel_lbl = st.session_state.get("_dash_quick_search")
+        if _sel_lbl and _sel_lbl in _ac_map:
+            st.session_state._pending_quick_ticker = _ac_map[_sel_lbl]
+        st.session_state._dash_quick_search = None
+
+    _srch_c1, _srch_c2 = st.columns([3.2, 2.8])
+    with _srch_c1:
+        _ac_ph = (
+            "🔎 חיפוש מהיר לפי שם חברה או טיקר (לדוגמה: Apple, Nvidia, TSLA)..."
+            if st.session_state.language == "he"
+            else "🔎 Quick search by company name or ticker (e.g. Apple, Nvidia, TSLA)..."
+        )
+        st.selectbox(
+            "Quick Search",
+            options=_ac_options,
+            index=None,
+            placeholder=_ac_ph,
             label_visibility="collapsed",
-            placeholder=tr("ticker_input_placeholder"),
-        ).upper().strip()
-        _load_lbl = "🔍 טען" if st.session_state.language == "he" else "🔍 Load"
-        _submitted_ticker = _tf_c2.form_submit_button(_load_lbl, use_container_width=True, type="primary")
-    if _submitted_ticker and _typed_ticker:
-        if _typed_ticker != st.session_state.selected_ticker:
-            # Validate new ticker BEFORE mutating state so an invalid ticker never destroys the current dashboard
-            with st.spinner(tr("pulling_data").format(ticker=_typed_ticker)):
-                _chk_res = fetch_financial_data(_typed_ticker)
-                _chk_hist = _chk_res[6] if _chk_res and len(_chk_res) >= 7 else None
-            if _chk_hist is not None and not _chk_hist.empty:
-                st.session_state.selected_ticker = _typed_ticker
-            else:
-                _inv_msg = (
-                    f"❌ הטיקר '{_typed_ticker}' לא נמצא או אינו תקין. שמרתי את הדשבורד הקודם ({st.session_state.selected_ticker})."
-                    if st.session_state.language == "he"
-                    else f"❌ Ticker '{_typed_ticker}' was not found or has no market data. Keeping previous dashboard ({st.session_state.selected_ticker})."
-                )
-                st.error(_inv_msg)
+            key="_dash_quick_search",
+            on_change=_on_quick_search_pick,
+        )
+    with _srch_c2:
+        with st.form("ticker_search_form", clear_on_submit=False):
+            _tf_c1, _tf_c2 = st.columns([3.4, 1.5])
+            _typed_ticker = _tf_c1.text_input(
+                tr("ticker_input_placeholder"),
+                value=_pending_quick_t or st.session_state.selected_ticker,
+                label_visibility="collapsed",
+                placeholder=tr("ticker_input_placeholder"),
+            ).upper().strip()
+            _load_lbl = "🔍 טען" if st.session_state.language == "he" else "🔍 Load"
+            _submitted_ticker = _tf_c2.form_submit_button(_load_lbl, use_container_width=True, type="primary")
+
+    # Reserved slots so switching tickers atomically clears old charts (Zero mixed-ticker UI)
+    _ticker_err_slot = st.empty()
+    _dash_body = st.empty()
+
+    _requested_ticker = _pending_quick_t or (_typed_ticker if (_submitted_ticker and _typed_ticker) else None)
+    _prefetched_dash_data = None
+    if _requested_ticker and _requested_ticker != st.session_state.selected_ticker:
+        _dash_body.markdown(_render_dashboard_skeleton_html(_requested_ticker), unsafe_allow_html=True)
+        _chk_res = fetch_financial_data(_requested_ticker)
+        _chk_hist = _chk_res[6] if _chk_res and len(_chk_res) >= 7 else None
+        if _chk_hist is not None and not _chk_hist.empty:
+            st.session_state.selected_ticker = _requested_ticker
+            _prefetched_dash_data = _chk_res
+            _sync_query_params()
+        else:
+            _inv_msg = (
+                f"❌ הטיקר '{_requested_ticker}' לא נמצא או אינו תקין. שמרתי את הדשבורד הקודם ({st.session_state.selected_ticker})."
+                if st.session_state.language == "he"
+                else f"❌ Ticker '{_requested_ticker}' was not found or has no market data. Keeping previous dashboard ({st.session_state.selected_ticker})."
+            )
+            _ticker_err_slot.error(_inv_msg)
+
     ticker_input = st.session_state.selected_ticker
+    if ticker_input and _prefetched_dash_data is None and ticker_input != st.session_state.get("_last_loaded_dash_ticker"):
+        _dash_body.markdown(_render_dashboard_skeleton_html(ticker_input), unsafe_allow_html=True)
+        _prefetched_dash_data = fetch_financial_data(ticker_input)
 
     if ticker_input:
-        with st.spinner(tr("pulling_data").format(ticker=ticker_input)):
-            df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, history, info = fetch_financial_data(ticker_input)
+        with _dash_body.container():
+            df_fin_a, df_bs_a, df_cf_a, df_fin_q, df_bs_q, df_cf_q, history, info = (
+                _prefetched_dash_data if _prefetched_dash_data is not None else fetch_financial_data(ticker_input)
+            )
+            st.session_state._last_loaded_dash_ticker = ticker_input
             if info:
                 currency = info.get("_trade_currency") or info.get("currency", "USD")
                 st.session_state.currency_symbol = currency_symbol_for(currency)
@@ -7766,14 +7978,25 @@ if st.session_state.page_selector == "Dashboard":
                     "tab8": tr("insider_ownership_tab"),
                     "tab9": get_label("🔮 Projections"),
                 }
+                _valid_dash_tabs = list(_dash_tab_map.keys())
+                if "dashboard_active_tab" not in st.session_state or st.session_state["dashboard_active_tab"] not in _valid_dash_tabs:
+                    _saved_t = st.session_state.get("_saved_dash_tab", "tab1")
+                    st.session_state["dashboard_active_tab"] = _saved_t if _saved_t in _valid_dash_tabs else "tab1"
+
+                def _on_dash_tab_change():
+                    st.session_state._saved_dash_tab = st.session_state.dashboard_active_tab
+                    _sync_query_params()
+
                 _active_dash_tab = st.radio(
                     "Dashboard Section",
-                    options=list(_dash_tab_map.keys()),
+                    options=_valid_dash_tabs,
                     format_func=lambda k: _dash_tab_map[k],
                     horizontal=True,
                     key="dashboard_active_tab",
+                    on_change=_on_dash_tab_change,
                     label_visibility="collapsed",
                 )
+                st.session_state._saved_dash_tab = _active_dash_tab
                 st.markdown("<hr style='margin: 6px 0 14px 0; border-color: rgba(148,163,184,0.16);'/>", unsafe_allow_html=True)
 
                 # ==========================================
